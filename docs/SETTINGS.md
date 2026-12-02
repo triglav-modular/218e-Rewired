@@ -24,7 +24,7 @@ option cells, the pattern bank, the pitch table, the tuning tables, the
 keys per period and the ten timing numbers - everything the record itself
 bounds-checks at load - so two builds that differ only in those produce
 one marker and one record fits both. Checked: builds with a tuning
-installed, with a pitch correction, without the pitch offset and at 1 V
+installed, with a pitch correction, with the pitch offset and at 1 V
 per octave all share the default build's marker, and so does a build whose
 scale repeats at the tritave (`web/test_readback.js`).
 

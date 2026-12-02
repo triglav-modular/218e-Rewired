@@ -158,10 +158,10 @@ sequencer = true
 clock_divide = true
 
 # 11. PITCH OFFSET
-# The pitch CV starts three semitones above the 208's 0 V pitch.  A 208, 208r
-# or 208p starts from A, so that offset is what puts the bottom C in tune.
-# The 208c starts from C: set false and the bottom key sounds the 0 V pitch.
-pitch_offset = true
+# false: the bottom key sounds the 208's 0 V pitch, for a 208 tuned to
+# 32.7 Hz.  true: the pitch CV starts three semitones above it, which puts the
+# bottom C in tune on a 208 tuned to 55 Hz.
+pitch_offset = false
 
 # 12. PRESET VOLTAGE QUANTIZATION
 # With the add-to-pitch switch in its middle position the active pad's preset
@@ -220,12 +220,12 @@ updaters       = ["mac/Program218e_v3_Rewired_macOS.command",
 # SHA-256, which is derived and cannot drift; this is the part people can say
 # out loud.  The build reports them together as "Rewired <version> (<sha8>)"
 # and writes that into both flashers.
-version        = "3.2.0"
+version        = "3.3.0"
 
 # The image this configuration is expected to produce.  tools/test.py --golden
 # rebuilds and compares against it, so any unintended change in the assembly,
 # the generated tables or the patch set shows up as a test failure.
-golden_sha256  = "6c0264b203c9c4ded5dfd5a7a25ea1213f1b9db885bbaf3b4e615ae17fa16589"
+golden_sha256  = "dec62ce7b1d46a0bf043bf906582e2e3b019134d8da70bfe76861afe6d82db18"
 
 
 [tools]

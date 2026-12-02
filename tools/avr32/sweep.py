@@ -39,7 +39,7 @@ VARIANTS: list[tuple[str, list[tuple[str, str]]]] = [
                                'alternate_tunings = ["tunings/12TET.scl"]')]),
     ("tunings_three",         [(r"^alternate_tunings = false", 'alternate_tunings = ["tunings/Sabat II (C-rooted).scl",\n                     "tunings/5-Limit JI with Septimal 7th.scl",\n                     "tunings/12TET.scl"]')]),
     ("one_volt",              [(r"^volts_per_octave = 1.2", "volts_per_octave = 1.0")]),
-    ("no_offset",             [(r"^pitch_offset = true", "pitch_offset = false")]),
+    ("offset",                [(r"^pitch_offset = false", "pitch_offset = true")]),
     ("quantize_presets_off",  [(r"^quantize_presets = true", "quantize_presets = false")]),
     ("pressure_off",          [(r"^pressure_fix = true", "pressure_fix = false"),
                                (r"^pressure_portamento = true", "pressure_portamento = false")]),
@@ -54,7 +54,7 @@ VARIANTS: list[tuple[str, list[tuple[str, str]]]] = [
     ("one_volt_corrected",    [(r"^volts_per_octave = 1.2", "volts_per_octave = 1.0"),
                                (r"^pitch_correction = false",
                                 'pitch_correction = "calibration/218e-pitch-calibration.csv"')]),
-    ("no_offset_corrected",   [(r"^pitch_offset = true", "pitch_offset = false"),
+    ("offset_corrected",      [(r"^pitch_offset = false", "pitch_offset = true"),
                                (r"^pitch_correction = false",
                                 'pitch_correction = "calibration/218e-pitch-calibration.csv"')]),
     # The quantiser reads whatever key table is live, so a build that also
@@ -74,6 +74,7 @@ VARIANTS: list[tuple[str, list[tuple[str, str]]]] = [
     # was measured at that scaling — so this is the one configuration where
     # the calibration in calibration/ is the right one to use.
     ("historical_config",     [(r"^volts_per_octave = 1.2", "volts_per_octave = 1.0"),
+                               (r"^pitch_offset = false", "pitch_offset = true"),
                                (r"^alternate_tunings = false", 'alternate_tunings = ["tunings/Sabat II (C-rooted).scl",\n                     "tunings/5-Limit JI with Septimal 7th.scl",\n                     "tunings/12TET.scl"]'),
                                (r"^pitch_correction = false",
                                 'pitch_correction = "calibration/218e-pitch-calibration.csv"')]),
@@ -276,9 +277,12 @@ def audit_call_pools(image_path) -> list[str]:
 # image and in every slot left at the factory temperament.
 # And again for the USB task on every pass, its flush through usb_flush_gate
 # and its receive through usb_receive_keep.
+# And again for 3.3.0: the MIDI clock released after 2.6 s of silence, and
+# the default offset moving to none, which this config keeps at three
+# semitones, the curve its table was measured on.
 # Both assemblers must verify this pin.
 EXPECTED = {
-    "historical_config": "2099599c04377e46c7684cf94e32b9c32484e4d4b5b9c8077a7b32c05b12f146",
+    "historical_config": "26af1569e832f3b99e945f79eba2e042b51d9d3d948ff49c118a253cf5b612b2",
 }
 
 

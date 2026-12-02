@@ -355,7 +355,9 @@ var UNSENT_WAIT = run('UNSENT_CHECK_MS'), SENT_WAIT = run('SENT_LINGER_MS');
     change({ pitch_correction: correction({ 20: 5, 30: -4, 40: 7 }) });
     await T.run();
     at = kb.received.length;
-    kb.drop = 0x80 + 40;                           // lost on the wire, every time
+    // The pitch-curve entry the correction at semitone 40 lands on, lost on
+    // the wire every time.
+    kb.drop = 0x80 + 40 + run('GEN.bottomKeyIndex - BUILDLIB.expand(opts).pitch.bottom_key_semitone');
     send();
     await T.run();
     check('a send that fails leaves the card up, with the refusal and the unsent line',

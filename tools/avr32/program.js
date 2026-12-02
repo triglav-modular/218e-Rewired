@@ -315,6 +315,13 @@ function assembleProgram() {
         // usb_task_every_pass.
         var ufgEntry = sctEnd, ufgSkip = ufgEntry + 0x10, ufgPool = ufgEntry + 0x14, ufgEnd = ufgEntry + 0x18;
         var urkEntry = ufgEnd, urkPool = urkEntry + 0x18, urkEnd = urkEntry + 0x1c;
+        // MIDI clock released when it falls silent (2026-12-02):
+        // midi_clock_stamp and midi_start_stamp on the byte parser's realtime
+        // words, both inputs, and midi_clock_release behind the 1 kHz arm's
+        // internal-tick test.  See midi_clock_release.
+        var mcsEntry = urkEnd, mcsPool = mcsEntry + 0x14, mcsEnd = mcsEntry + 0x18;
+        var mssEntry = mcsEnd, mssPool = mssEntry + 0x14, mssEnd = mssEntry + 0x18;
+        var mcrEntry = mssEnd, mcrGate = mcrEntry + 0x34, mcrState = mcrEntry + 0x48, mcrStop = mcrEntry + 0x4c, mcrEnd = mcrEntry + 0x50;
 
         // Ordinary knob 3 trims the pressure floor around the hardcoded
         // default: floor = (knob >> 2) + 452, i.e. 452..707 with exactly 580
@@ -15560,6 +15567,101 @@ function assembleProgram() {
                 "the USB task's receive -> usb_receive_keep");
             fixedPatch("usb_task_every_pass", 0x80007c60, 2, "NOP");
         }
+
+        // MIDI clock released when it falls silent.  A MIDI Start or
+        // Continue (0x8000880c) sets state+0x2da, and from then on the arp
+        // steps only on received clock: the 1 kHz arm (event 17, 0x80004f66)
+        // skips the internal tick while the byte stands.  Only a Stop
+        // (0x80008824) clears it, so a clock that ends without one - a cable
+        // pulled, a source switched off or paused - left the arp waiting for
+        // ticks that never came, with RATE dividing nothing, until a power
+        // cycle.  Both inputs reach those routines through the byte parser
+        // (0x80008db4) and its words 0x80009218/921c/9220: the UART interrupt
+        // runs it for DIN (0x80009c62), and the main loop's USB task runs it,
+        // with interrupts masked, for each byte of a USB packet (0x80007476).
+        // The USB packet parser's own realtime words (0x8000f14c/f150/f154)
+        // are never reached: it masks the status byte to its high nibble
+        // before comparing it with 0xF8..0xFC (0x8000f018).
+        // The clock and Start words go through a stamp that writes the 1 ms
+        // count (0x61e6) to 0x6d46 and tail-jumps to the factory routine;
+        // the arm's two internal-tick tests go through midi_clock_release,
+        // which runs the factory's own Stop once the count has moved more
+        // than clock_release_ms past the stamp, the release the clock jack
+        // already has, and then answers the same two tests.  The check and
+        // the Stop run with interrupts masked, since the byte parser can set
+        // the byte and the stamp from its interrupt between them; SR comes
+        // back exactly.  Start stamps before it sets the byte, so the stamp
+        // is always written before the byte is first read as set.  The test
+        // runs whatever RATE says, so a release is not held back at RATE's
+        // external-only minimum.
+        function midiClockCaves() {        begin(mcsEntry);
+        emit("MOV R8,0x61e6");
+        emit("LD.UH R9,R8[0x0]");
+        emit("MOV R8,0x6d46");
+        emit("ST.H R8[0x0],R9");            // the 1 ms count at this clock
+        emit(StringFormat("LDDPC R8,0x%x", mcsPool));
+        emit("MOV PC,R8");
+        padTo(mcsPool);
+        word(0x80008c6c);                  // the factory's MIDI clock
+        finish("midi_clock_stamp", mcsEnd);
+        begin(mssEntry);
+        emit("MOV R8,0x61e6");
+        emit("LD.UH R9,R8[0x0]");
+        emit("MOV R8,0x6d46");
+        emit("ST.H R8[0x0],R9");            // the 1 ms count at this Start
+        emit(StringFormat("LDDPC R8,0x%x", mssPool));
+        emit("MOV PC,R8");
+        padTo(mssPool);
+        word(0x8000880c);                  // the factory's MIDI Start and Continue
+        finish("midi_start_stamp", mssEnd);
+        begin(mcrEntry);
+        emit("STM --SP,R0,LR");
+        emit("MFSR R0,SR");
+        emit("SSRF 0x10");
+        emit(StringFormat("LDDPC R8,0x%x", mcrState));
+        emit("LD.UB R9,R8[0x2da]");
+        emit("CP.W R9,0x0");
+        emit(StringFormat("BR{eq} 0x%x", mcrGate));    // not following MIDI clock
+        emit("MOV R9,0x61e6");
+        emit("LD.UH R9,R9[0x0]");
+        emit("MOV R8,0x6d46");
+        emit("LD.UH R8,R8[0x0]");
+        emit("SUB R8,R9,R8 << 0x0");
+        emit("CASTU.H R8");                 // wrap-safe across the 65 s halfword
+        emit(StringFormat("MOV R9,0x%x",
+             number("clock_release_ms", 2600, 100, 32000)));
+        emit("CP.W R8,R9");
+        emit(StringFormat("BR{ls} 0x%x", mcrGate));    // a clock or Start within the release
+        emit(StringFormat("MCALL PC[0x%x]", mcrStop)); // silent past it: the factory's Stop
+        padTo(mcrGate);
+        emit("MTSR SR,R0");
+        emit(StringFormat("LDDPC R8,0x%x", mcrState));
+        emit("LD.UB R9,R8[0x34c]");
+        emit("LD.UB R8,R8[0x2da]");
+        emit("OR R8,R9");                   // zero: the internal tick runs
+        emit("LDM SP++,R0,PC");
+        padTo(mcrState);
+        word(0x00003560);                  // state
+        word(0x80008824);                  // the factory's MIDI Stop
+        finish("midi_clock_release", mcrEnd);
+        if (block("midi_clock_stamp") && block("midi_start_stamp") && block("midi_clock_release")) {
+            wordPatch("midi_clock_pool", 0x80009218, mcsEntry,
+                "MIDI clock, USB and DIN -> midi_clock_stamp");
+            wordPatch("midi_start_pool", 0x8000921c, mssEntry,
+                "MIDI Start and Continue, USB and DIN -> midi_start_stamp");
+            // The arm's two tests, RATE's external-only byte and the MIDI
+            // byte, both skipping to 0x80004fae: one call that releases a
+            // silent clock and answers them together.
+            begin(0x80004f66);
+            emit("MCALL PC[0x80004f70]");
+            emit("CP.W R8,0x0");
+            emit("BR{ne} 0x80004fae");
+            emit("RJMP 0x80004f86");
+            padTo(0x80004f70);
+            word(mcrEntry);
+            finish("midi_clock_release_hook", 0x80004f86);
+        }
+        }        midiClockCaves();
 
         // Both cold-start defaults must agree. The persistent-settings loader
         // still runs afterward and restores any value explicitly saved from

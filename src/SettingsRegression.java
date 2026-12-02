@@ -100,6 +100,28 @@ public class SettingsRegression extends PersistenceRegression {
     static final long USB_GATE=0x80007c5aL, USB_GATE_END=0x80007c66L, USB_TASK_ON=S+0x348;
     static final long USB_RECEIVE=0x8000c74cL, USB_MIDI_TASK=0x8000c55cL, USB_DEVICE_TASK=0x8000ed48L, USB_BYTE=0x80008db4L;
     static final long USB_FLUSH_WORD=0x80007504L, UFG=0x80024310L, USB_RECEIVE_WORD=0x800074fcL, URK=0x80024328L, USB_IFACE=0x95c;
+    // MIDI clock released when it falls silent: the factory's MIDI-running
+    // byte and RATE's external-only byte, the 1 ms count and the stamp, the
+    // tick divider the factory's Stop resets, the factory's clock, Start
+    // and Stop, the 1 kHz arm with its internal-tick path and its skip, and
+    // midi_clock_stamp, midi_start_stamp and midi_clock_release.
+    static final long MIDI_RUN=S+0x2da, RATE_EXT=S+0x34c, MS1=0x61e6, MIDI_STAMP=0x6d46, MIDI_DIV=0x390e;
+    static final long MIDI_CLOCK=0x80008c6cL, MIDI_START=0x8000880cL, MIDI_STOP=0x80008824L, MIDI_PARSER=0x80008db4L;
+    static final long ARM17=0x80004f66L, ARM17_TICK=0x80004f86L, ARM17_SKIP=0x80004faeL;
+    static final long MCS=0x80024344L, MSS=0x8002435cL, MCR=0x80024374L;
+    // With midiProbe the factory's clock routine is recorded and returned
+    // from, the arm's internal-tick path is counted and skipped to the arm's
+    // end, and the factory's Stop is recorded with the interrupt mask it
+    // runs under and then runs.
+    // With realClock the factory's clock routine runs, and what it posts
+    // through the event poster (0x800103bc) is recorded instead of queued:
+    // event 9 is an arp step.  The 1 ms task's own call on into the factory
+    // timer callback is returned from.  The cave's reads of the MIDI byte
+    // and of the stamp record the interrupt mask they run under.
+    boolean midiProbe, realClock; int internalTicks;
+    final List<String> midiCalls=new ArrayList<>(), maskAtRead=new ArrayList<>();
+    final List<Integer> midiEvents=new ArrayList<>();
+    static final long EVENT_POST=0x800103bcL, MS_TASK=0x8001bb70L, MS_FACTORY=0x800076b0L;
     long wdtFirst=-1, wdtSecond=-1, keyAtArm=-1, keyAtSpin=-1; int restarts;
     // With usbProbe the four USB routines above are recorded rather than
     // run, in the order the task reaches them; the receive hands over the
@@ -164,6 +186,18 @@ public class SettingsRegression extends PersistenceRegression {
             }
             if(p==USB_DEVICE_TASK) { usbCalls.add("control"); ret(); return; }
             if(p==USB_BYTE) { usbCalls.add("byte "+Long.toHexString(reg("R12")&255)); ret(); return; }
+        }
+        if(midiProbe) {
+            if(p==MCR+0x0c||p==MCR+0x1e) maskAtRead.add(((reg("SR")&0x10000)!=0?"masked":"open"));
+            if(p==EVENT_POST&&realClock) { midiEvents.add((int)r(reg("R12"),4)); ret(); return; }
+            if(p==MS_FACTORY) { ret(); return; }
+            if(p==MIDI_CLOCK&&!realClock) {
+                long lr=reg("LR");
+                midiCalls.add("clock back to "+(lr>MIDI_PARSER&&lr<MIDI_PARSER+0x90?"the parser":Long.toHexString(lr)));
+                ret(); return;
+            }
+            if(p==ARM17_TICK) { internalTicks++; jump(ARM17_SKIP); return; }
+            if(p==MIDI_STOP) midiCalls.add("stop, interrupts "+((reg("SR")&0x10000)!=0?"masked":"open"));
         }
         if(stubChain&&p==CHAIN) { ret(); return; }
         // The pattern gate's hit calls the real selector through knob 1's
@@ -1547,6 +1581,109 @@ public class SettingsRegression extends PersistenceRegression {
             r(USB_RECEIVE_WORD,4)==URK&&r(URK+0x18,4)==USB_RECEIVE);
         println("PASS USB: the main loop reads MIDI and answers control requests whatever the stall byte, holds only the flush while it stands, and a received packet leaves it standing");
     }
+    // MIDI clock released when it falls silent (2026-12-02).  A Start or
+    // Continue sets the factory's MIDI-running byte and the arp then steps
+    // only on received clock; the factory clears the byte on a Stop and on
+    // nothing else, so a clock that ended without one - a pulled cable - left
+    // the arp stopped and RATE dividing nothing until a power cycle.  Both
+    // inputs hand their bytes to the factory's byte parser (the UART
+    // interrupt for DIN, the main loop's USB task for USB), and these checks
+    // feed it the realtime bytes themselves.  Start, Continue and every clock
+    // stamp the 1 ms count and go on to the factory routine; the 1 kHz arm
+    // runs the factory's Stop, with interrupts masked, once the count is more
+    // than 2600 ms past the stamp, and then answers its own two tests, so the
+    // internal tick resumes in the same millisecond.  Held to 2600:
+    // clock_release_ms is the jack's, and this image's default.
+    void arm17(int ms) throws Exception { w(MS1,2,ms&0xffff); call(ARM17,ARM17_SKIP); }
+    void midiByte(int b) throws Exception { e.writeRegister("R12",b); call(MIDI_PARSER); }
+    void midiClockRelease() throws Exception {
+        fresh();
+        check("the byte parser's realtime words: clock through midi_clock_stamp, Start and Continue through midi_start_stamp, Stop the factory's own; the USB packet parser's unreachable words untouched",
+            r(0x80009218L,4)==MCS&&r(0x8000921cL,4)==MSS&&r(0x80009220L,4)==MIDI_STOP
+            &&r(0x8000f14cL,4)==MIDI_CLOCK&&r(0x8000f150L,4)==MIDI_START&&r(0x8000f154L,4)==MIDI_STOP
+            &&r(MCS+0x14,4)==MIDI_CLOCK&&r(MSS+0x14,4)==MIDI_START);
+        check("the 1 kHz arm calls midi_clock_release, and the cave names the state and the factory's Stop",
+            r(ARM17,4)==0xf01f0003L&&r(ARM17+0xa,4)==MCR&&r(MCR+0x48,4)==S&&r(MCR+0x4c,4)==MIDI_STOP);
+        check("event 17 reaches the arm: its table entry names the DAC flush wrapper, which goes on to 0x80004f66",
+            r(0x8001485cL,4)==0x8001a600L&&r(0x8001a694L,4)==ARM17);
+        midiProbe=true;
+        try {
+            w(MS1,2,0x1234); e.writeRegister("R12",0); call(MS_TASK);
+            check("the 1 ms timer's task, registered at 0x80007da0, advances the count the release reads",
+                r(0x80007da0L,4)==MS_TASK&&r(MS1,2)==0x1235);
+            int[] starts={0xfa,0xfb};
+            String[] names={"Start","Continue"};
+            for(int i=0;i<2;i++) {
+                String m=names[i]+": ";
+                w(RATE_EXT,1,0); w(MIDI_RUN,1,0); w(MIDI_STAMP,2,0); w(MS1,2,1000);
+                midiCalls.clear(); internalTicks=0;
+                midiByte(starts[i]);
+                check(m+"it sets the byte and stamps the count",r(MIDI_RUN,1)==1&&r(MIDI_STAMP,2)==1000);
+                arm17(1000+2600);
+                check(m+"2600 ms after it with no clock, still following MIDI: the internal tick holds",
+                    r(MIDI_RUN,1)==1&&internalTicks==0&&midiCalls.isEmpty());
+                w(S+0x308,2,0x200); w(S+0x340,1,1); w(MS1,2,2000); midiEvents.clear(); realClock=true;
+                for(int c=0;c<48;c++) midiByte(0xf8);
+                realClock=false;
+                long steps=midiEvents.stream().filter(x->x==9).count();
+                check(m+"while following, two beats of received clock reach the factory's divider and post arp steps (event 9): "+midiEvents,
+                    steps>=1&&r(MIDI_STAMP,2)==2000);
+                w(MS1,2,3000); midiByte(0xf8);
+                check(m+"a clock stamps the count and reaches the factory's clock with the parser's return: "+midiCalls,
+                    r(MIDI_STAMP,2)==3000&&midiCalls.equals(Arrays.asList("clock back to the parser")));
+                midiCalls.clear();
+                arm17(3000+2600);
+                check(m+"2600 ms after the last clock, still following",r(MIDI_RUN,1)==1&&internalTicks==0&&midiCalls.isEmpty());
+                w(S+0x308,2,0x2c0); for(int k=1;k<=12;k++) w(MIDI_DIV+k,1,0x55);
+                maskAtRead.clear();
+                arm17(3000+2601);
+                boolean divReset=r(MIDI_DIV+1,1)==0x0b; for(int k=2;k<=12;k++) divReset&=r(MIDI_DIV+k,1)==0;
+                check(m+"2601 ms after it, the factory's Stop runs once with interrupts masked, the byte clears and the internal tick runs in the same millisecond: "+midiCalls+" ticks="+internalTicks,
+                    r(MIDI_RUN,1)==0&&midiCalls.equals(Arrays.asList("stop, interrupts masked"))&&internalTicks==1);
+                check(m+"the byte and the stamp were read with interrupts masked: "+maskAtRead,
+                    maskAtRead.equals(Arrays.asList("masked","masked")));
+                check(m+"the Stop reset the tick divider as a received Stop does",divReset);
+                midiCalls.clear();
+                arm17(3000+2602);
+                check(m+"the next millisecond ticks again and stops nothing",r(MIDI_RUN,1)==0&&internalTicks==2&&midiCalls.isEmpty());
+                w(MS1,2,4000); midiEvents.clear(); realClock=true;
+                for(int c=0;c<48;c++) midiByte(0xf8);
+                realClock=false; midiCalls.clear();
+                check(m+"after the release, two beats of clock with no Start post no arp step: "+midiEvents,
+                    r(MIDI_RUN,1)==0&&!midiEvents.contains(9));
+                arm17(4000+2601);
+                check(m+"and the internal tick carries on",r(MIDI_RUN,1)==0&&internalTicks==3&&midiCalls.isEmpty());
+                w(S+0x340,1,0);
+                midiByte(starts[i]); midiByte(0xfc);
+                check(m+"a received Stop still clears the byte at once",r(MIDI_RUN,1)==0);
+            }
+            midiCalls.clear(); internalTicks=0;
+            w(MS1,2,0xfff0); midiByte(0xfa);
+            arm17(0xfff0+2600);
+            check("across the counter's wrap, 2600 ms after Start still follows",r(MIDI_RUN,1)==1&&internalTicks==0);
+            arm17(0xfff0+2601);
+            check("and 2601 ms releases",r(MIDI_RUN,1)==0&&internalTicks==1);
+            midiCalls.clear(); internalTicks=0;
+            w(RATE_EXT,1,1); w(MS1,2,100); midiByte(0xfa);
+            arm17(100+2601);
+            check("with RATE at its external-only minimum the release still happens and the internal tick still does not: "+midiCalls,
+                r(MIDI_RUN,1)==0&&internalTicks==0&&midiCalls.equals(Arrays.asList("stop, interrupts masked")));
+            w(RATE_EXT,1,0); w(MIDI_RUN,1,0); w(MIDI_STAMP,2,0); for(int k=1;k<=12;k++) w(MIDI_DIV+k,1,0x55);
+            midiCalls.clear(); internalTicks=0;
+            for(long sr:new long[]{0,0x10000}) {
+                e.writeRegister("SR",sr); arm17(40000);
+                check("not following MIDI, the arm ticks, stops nothing and returns the caller's interrupt mask ("+sr+")",
+                    (e.readRegister("SR").longValue()&0x10000)==sr&&midiCalls.isEmpty());
+                w(MIDI_RUN,1,1); w(MIDI_STAMP,2,40000); e.writeRegister("SR",sr); arm17(40000+2601);
+                check("releasing, the arm returns the caller's interrupt mask ("+sr+")",
+                    (e.readRegister("SR").longValue()&0x10000)==sr&&r(MIDI_RUN,1)==0);
+                w(MIDI_RUN,1,0); for(int k=1;k<=12;k++) w(MIDI_DIV+k,1,0x55); midiCalls.clear();
+            }
+            e.writeRegister("SR",0);
+            check("the arm ticked on each of those four calls",internalTicks==4);
+        } finally { midiProbe=false; e.writeRegister("SR",0); }
+        println("PASS MIDI clock: Start, Continue and every clock stamp the count through the byte parser; 2600 ms of silence runs the factory's Stop with interrupts masked and the internal tick resumes; clock without a Start is not followed; a Stop still clears at once");
+    }
     @Override public void run() throws Exception {
         String[] args=getScriptArgs();
         String mode=args[0]; seq=mode.contains("seq"); clock=mode.contains("clock");
@@ -1557,7 +1694,7 @@ public class SettingsRegression extends PersistenceRegression {
         props.load(Files.newBufferedReader(Paths.get(args[1])));
         record=Files.readAllBytes(Paths.get(args[2]));
         try {
-            defaults(); loads(); rejections(); slots(); reloads(); stripHalfway(); strayDataEntry(); receive(); commits(); restartQuiet(); dumps(); knobs(); patterns(); latch(); sequencer(); jack(); pressure(); state(); clock(); tunings(); transposeMode(); bootGuard(); calibration(); usbStall();
+            defaults(); loads(); rejections(); slots(); reloads(); stripHalfway(); strayDataEntry(); receive(); commits(); restartQuiet(); dumps(); knobs(); patterns(); latch(); sequencer(); jack(); pressure(); state(); clock(); tunings(); transposeMode(); bootGuard(); calibration(); usbStall(); midiClockRelease();
             println("SETTINGS REGRESSION PASS: "+mode+", "+checks+" assertions; no physical flash testing, no real reset.");
         } finally { if(e!=null)e.dispose(); }
     }

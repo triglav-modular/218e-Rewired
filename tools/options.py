@@ -660,7 +660,7 @@ def expand(options: dict) -> dict:
     # so there the bottom key belongs AT the 0 V pitch: tools/build.py lays
     # the table out three entries later and the firmware's fixed add cancels
     # out, with no change to the assembled code.
-    cfg["pitch"]["bottom_key_semitone"] = 3 if want("pitch_offset", True) else 0
+    cfg["pitch"]["bottom_key_semitone"] = 3 if want("pitch_offset", False) else 0
 
     # 13. Preset voltage quantisation ----------------------------------------
     # The add-to-pitch switch's middle position adds the active pad's preset

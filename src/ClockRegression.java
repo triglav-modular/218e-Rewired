@@ -638,8 +638,24 @@ public class ClockRegression extends GhidraScript {
     }
     // Drive a locked /1 clock with the bend strip at a given offset and return
     // {the DAC word the fast trigger staged, the DAC word the next scan left}.
+    // The bend check needs room under the bottom key: without the pitch
+    // offset the four entries from 0 to the bottom key all read 0 V, and a
+    // clamp landing on any of them would look like the floor.  So it lays
+    // the curve an offset build has, the image's own curve three entries
+    // earlier, continued at its last step, in the mirror every table reader
+    // addresses.
+    boolean offsetCurve;
+    void layOffsetCurve() throws Exception {
+        int[] t=new int[80];
+        for (int k=0;k<80;k++) t[k]=(int)r(0x6840+2*k,2);
+        if (t[0]!=t[3]) return;              // the image carries the offset already
+        int step=t[79]-t[78];
+        for (int k=0;k<80;k++)
+            w(0x6840+2*k,2,k<=76 ? t[k+3] : Math.min(4095,t[79]+step*(k-76)));
+    }
     int[] fastVersusScan(int bend) throws Exception {
         fresh(1,25000000);
+        if (offsetCurve) layOffsetCurve();
         w(S+0x216,2,bend & 0xffff);
         final long period=26200;
         long rise=10000, fall=rise+period/2, end=10000+period*14;
@@ -677,8 +693,12 @@ public class ClockRegression extends GhidraScript {
     // arrived there - entry 0 of the pitch table - or it would compare two
     // pitches the floor never touched.
     void bendAgreesWithTheScan() throws Exception {
+        offsetCurve=true;
+        try {
         for (int bend : new int[]{0, 60, -240, 4000, -600, -1200}) {
             int[] r = fastVersusScan(bend);
+            check("the curve has room under the bottom key: entries 0 to 3 differ",
+                  r(0x6840,2)<r(0x6842,2)&&r(0x6842,2)<r(0x6844,2)&&r(0x6844,2)<r(0x6846,2));
             println("bend "+bend+": fast trigger staged "+r[0]
                     +", the scan reached "+r[1]);
             check("the fast trigger and the scan stage the same DAC word at "
@@ -687,6 +707,7 @@ public class ClockRegression extends GhidraScript {
                 check("bend -1200 reaches the floor, entry 0 of the pitch table: "
                       +r[1]+" vs "+r(0x6840,2), r[1]==r(0x6840,2));
         }
+        } finally { offsetCurve=false; }
         println("PASS fast trigger and scan agree across the bend range, both clamps included");
     }
     // The pitch scan and the 1 kHz DAC flush are separate dispatcher events

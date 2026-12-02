@@ -187,7 +187,8 @@ if (app && typeof require === 'function') {
                                                              '218e-pitch-calibration.csv'), 'utf8'), 80);
     var ownerRows = [];
     for (var s = 0; s < 80; s++) ownerRows.push({ semitone: s, cents: owner.rows[s] });
-    var at10 = PB.expand({ volts_per_octave: 1.0 }), at12 = PB.expand({ volts_per_octave: 1.2 });
+    var at10 = PB.expand({ volts_per_octave: 1.0, pitch_offset: true }),
+        at12 = PB.expand({ volts_per_octave: 1.2, pitch_offset: true });
     var held = PB.pitchTable(at10, ownerRows);
     var twice = PB.pitchTable(at12, PB.pitchCents(at10, held)), once = PB.pitchTable(at12, ownerRows);
     var off = twice.filter(function (v, e) { return v !== once[e]; }).length;

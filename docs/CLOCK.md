@@ -108,6 +108,21 @@ can briefly stall clock/output processing and miss incoming edges; the
 normal 0.5–200 Hz clock tests do not guarantee gapless flash writes.
 See [PERSISTENCE.md](PERSISTENCE.md).
 
+## MIDI clock
+
+A MIDI Start or Continue, over USB or DIN, puts the arp on MIDI clock: it
+steps on received clock, and RATE picks how many of the 24 ticks per quarter
+note make a step. A Stop hands the arp back to RATE, and so does
+`clock_release_ms` (2600 ms, the clock jack's release) with no clock and no
+Start, since a source that is switched off or unplugged sends no Stop. The
+release takes effect within a millisecond of the limit. Clock is followed
+only from a Start or Continue: clock that arrives before one, or comes back
+after a Stop or a release, is ignored until the next.
+
+Swing and knob 2's spacing randomness change the length of the internal
+timer's steps, so they shape the internal tempo only. Steps on MIDI clock
+or on the clock jack are not swung.
+
 ## What changed
 
 The factory configuration at 0x8000737e passes mode 1 to 0x80011238, which calls
@@ -255,6 +270,8 @@ pool. It no longer executes the bytes at 0x800021e8 as loads/stores.
 | Remap without the per-scan chain | 0x8001c0e0 |
 | Trigger rise, on the 1 kHz flush | 0x8001c100 |
 | Deadline, sized from the accepted edge | 0x8001bd40 |
+| MIDI clock and Start stamps | 0x80024344 / 0x8002435c |
+| MIDI clock release, behind the 1 kHz arm's tests at 0x80004f66 | 0x80024374 |
 
 The page at 0x8001c000–0x8001c1ff, once proposed and left empty, is now spent:
 the remap and the fast trigger sit in it, as the table above records, and the
@@ -280,6 +297,7 @@ unfinished edits do not write.
 | 0x625e | Gate-off threshold set by the last pulse that fired a step: its countdown start less half the divided step |
 | 0x6260–0x62df | Timestamp FIFO |
 | 0x62f6 | Millisecond count at the last accepted edge |
+| 0x6d46 | Millisecond count at the last MIDI clock or Start |
 
 With `[diagnostics].clock_latency`, `0x6032` and `0x6034` published pair —
 max edge-to-claim / max edge-to-gate with a clock present, min / max

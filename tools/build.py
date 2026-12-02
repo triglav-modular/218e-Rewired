@@ -1468,6 +1468,9 @@ RAM_REGIONS = [
     # on before anything reads them, so neither needs clearing at boot.
     (0x6D40, 0x6D44, "calibration mode: the millisecond count at the last note-on"),
     (0x6D44, 0x6D45, "calibration mode: the pitch-table entry it plays, 0..79"),
+    # midi_clock_stamp and midi_start_stamp write it before the factory sets
+    # the MIDI-running byte, so midi_clock_release never reads it unwritten.
+    (0x6D46, 0x6D48, "MIDI clock: the millisecond count at the last clock or Start"),
     # Above the declared map, in RAM nothing else reaches: measured on
     # 2026-09-13, the deepest stack across a sounding scan, preset and jack
     # movement, a completed take with its flash save and a cold boot came to
