@@ -1471,6 +1471,8 @@ RAM_REGIONS = [
     # midi_clock_stamp and midi_start_stamp write it before the factory sets
     # the MIDI-running byte, so midi_clock_release never reads it unwritten.
     (0x6D46, 0x6D48, "MIDI clock: the millisecond count at the last clock or Start"),
+    # midi_thru_boot empties it at every boot, before the UART or USB can fill it.
+    (0x6D48, 0x6D52, "MIDI thru: queue head, tail and eight realtime bytes for MIDI out"),
     # Above the declared map, in RAM nothing else reaches: measured on
     # 2026-09-13, the deepest stack across a sounding scan, preset and jack
     # movement, a completed take with its flash save and a cold boot came to

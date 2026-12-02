@@ -582,6 +582,13 @@ public class AssemblePressureFix extends GhidraScript {
         long mcsEntry = urkEnd, mcsPool = mcsEntry + 0x14, mcsEnd = mcsEntry + 0x18;
         long mssEntry = mcsEnd, mssPool = mssEntry + 0x14, mssEnd = mssEntry + 0x18;
         long mcrEntry = mssEnd, mcrGate = mcrEntry + 0x34, mcrState = mcrEntry + 0x48, mcrStop = mcrEntry + 0x4c, mcrEnd = mcrEntry + 0x50;
+        // MIDI clock thru (2026-12-02): midi_thru_in queues the realtime
+        // bytes both inputs hand the byte parser, midi_thru_out sends them
+        // from the MIDI out interrupt ahead of the queued messages, and
+        // midi_thru_boot empties the queue at every boot.  See midi_thru_in.
+        long mtiEntry = mcrEnd, mtiQueue = mtiEntry + 0x14, mtiDone = mtiEntry + 0x3c, mtiPool = mtiEntry + 0x40, mtiEnd = mtiEntry + 0x44;
+        long mtoEntry = mtiEnd, mtoSend = mtoEntry + 0x20, mtoState = mtoEntry + 0x34, mtoS0 = mtoEntry + 0x4c, mtoS1 = mtoEntry + 0x50, mtoS2 = mtoEntry + 0x54, mtoRet = mtoEntry + 0x56, mtoPool = mtoEntry + 0x5c, mtoEnd = mtoEntry + 0x74;
+        long mtbEntry = mtoEnd, mtbPool = mtbEntry + 0xc, mtbEnd = mtbEntry + 0x10;
 
         // Ordinary knob 3 trims the pressure floor around the hardcoded
         // default: floor = (knob >> 2) + 452, i.e. 452..707 with exactly 580
@@ -7097,7 +7104,7 @@ public class AssemblePressureFix extends GhidraScript {
         padTo(0x8001d5f0L);
         word(block("seq_restart_init") ? 0x8001df80L : 0x8001ab60L);
         word(0x8001cfc0L);
-        word(block("clock_capture") ? 0x8001c300L : 0x80007340L);
+        word(block("midi_thru_boot") ? mtbEntry : block("clock_capture") ? 0x8001c300L : 0x80007340L);
         word(0x8001d280L);
         finish("persist_boot", 0x8001d600L);
 
@@ -15962,6 +15969,130 @@ public class AssemblePressureFix extends GhidraScript {
         }
         }; // end midiClockCaves
         midiClockCaves.go();
+
+        // MIDI clock thru.  The factory sends nothing it receives: its MIDI
+        // out (the USART at 0xffff1c00) carries only the keyboard's own
+        // messages, queued as 2- and 3-byte messages (0x80009a64, a ring of
+        // 32 at 0x465c) and sent a byte per TX-empty interrupt by a three-state
+        // sender in the USART's handler (0x80009b34, state at 0x2f74).  Clock,
+        // Start, Continue and Stop received on either input now go out too:
+        // midi_thru_in, on the byte parser's two words (0x80009c9c from the
+        // UART interrupt, 0x800074f4 from the main loop's masked USB task),
+        // puts those four bytes in a queue of eight at 0x6d48 (head, tail,
+        // bytes), enables the TX-empty interrupt and goes on to the parser
+        // with the byte untouched; midi_thru_out, behind the sender's state
+        // dispatch (0x80009b50), sends a waiting byte first and leaves the
+        // state as it was, which MIDI allows between any two bytes of a
+        // message, so a clock waits at most one byte behind whatever is being
+        // sent.  A full queue drops the new byte.  Both producers run with the
+        // consumer shut out (the UART's own handler, or the USB task's masked
+        // section), so the queue needs no lock.  SRAM survives a DFU and a
+        // restart, so midi_thru_boot, on persist_boot's call into the clock's
+        // initialiser, empties the queue before anything can fill it.
+        Emitter midiThruCaves = () -> {
+        begin(mtiEntry);
+        emit("CP.W R12,0xf8");
+        emit(String.format("BR{eq} 0x%x", mtiQueue));
+        emit("CP.W R12,0xfa");
+        emit(String.format("BR{lt} 0x%x", mtiDone));
+        emit("CP.W R12,0xfc");
+        emit(String.format("BR{gt} 0x%x", mtiDone));     // Clock, Start, Continue and Stop only
+        padTo(mtiQueue);
+        emit("MOV R9,0x6d48");
+        emit("LD.UB R8,R9[0x0]");                         // head
+        emit("MOV R10,R8");
+        emit("SUB R10,-0x1");
+        emit("ANDL R10,0x7");
+        emit("LD.UB R11,R9[0x1]");                        // tail
+        emit("CP.W R10,R11");
+        emit(String.format("BR{eq} 0x%x", mtiDone));     // full: this byte is dropped
+        emit("ADD R11,R9,R8 << 0x0");
+        emit("ST.B R11[0x2],R12");
+        emit("ST.B R9[0x0],R10");                         // the byte, then the head
+        emit("MOV R8,-0xe400");
+        emit("MOV R9,0x200");
+        emit("ST.W R8[0x8],R9");                          // USART IER: TX empty
+        padTo(mtiDone);
+        emit(String.format("LDDPC R8,0x%x", mtiPool));
+        emit("MOV PC,R8");                                // the parser, R12 the byte
+        padTo(mtiPool);
+        word(0x80008db4L);                                // the factory's MIDI byte parser
+        finish("midi_thru_in", mtiEnd);
+        begin(mtoEntry);
+        emit("STM --SP,R0,LR");
+        emit("MOV R9,0x6d48");
+        emit("LD.UB R8,R9[0x1]");                         // tail
+        emit("LD.UB R10,R9[0x0]");                        // head
+        emit("CP.W R8,R10");
+        emit(String.format("BR{eq} 0x%x", mtoState));    // nothing waiting
+        emit("ADD R10,R9,R8 << 0x0");
+        emit("LD.UB R0,R10[0x2]");
+        emit("SUB R8,-0x1");
+        emit("ANDL R8,0x7");
+        emit("ST.B R9[0x1],R8");
+        padTo(mtoSend);
+        emit("MOV R12,-0xe400");
+        emit("MOV R11,R0");
+        emit(String.format("MCALL PC[0x%x]", mtoPool + 0x14));  // the factory's USART write
+        emit("CP.W R12,0x0");
+        emit(String.format("BR{ne} 0x%x", mtoSend));
+        emit(String.format("LDDPC R12,0x%x", mtoPool));
+        emit(String.format("RJMP 0x%x", mtoRet));        // sent: the sender's state stands
+        padTo(mtoState);
+        emit(String.format("LDDPC R8,0x%x", mtoPool + 0x10));
+        emit("LD.W R8,R8[0x0]");
+        emit("CP.W R8,0x0");
+        emit(String.format("BR{eq} 0x%x", mtoS0));
+        emit("CP.W R8,0x1");
+        emit(String.format("BR{eq} 0x%x", mtoS1));
+        emit("CP.W R8,0x2");
+        emit(String.format("BR{eq} 0x%x", mtoS2));
+        emit(String.format("LDDPC R12,0x%x", mtoPool));
+        emit(String.format("RJMP 0x%x", mtoRet));
+        padTo(mtoS0);
+        emit(String.format("LDDPC R12,0x%x", mtoPool + 0x4));
+        emit(String.format("RJMP 0x%x", mtoRet));
+        padTo(mtoS1);
+        emit(String.format("LDDPC R12,0x%x", mtoPool + 0x8));
+        emit(String.format("RJMP 0x%x", mtoRet));
+        padTo(mtoS2);
+        emit(String.format("LDDPC R12,0x%x", mtoPool + 0xc));
+        padTo(mtoRet);
+        emit("LDM SP++,R0,PC");
+        padTo(mtoPool);
+        word(0x80009c26L);                                // the handler's receive half
+        word(0x80009b60L);                                // state 0: the next message
+        word(0x80009bd0L);                                // state 1: its second byte
+        word(0x80009bfcL);                                // state 2: its third byte
+        word(0x00002f74L);                                // the sender's state
+        word(0x80012924L);                                // the factory's USART write
+        finish("midi_thru_out", mtoEnd);
+        begin(mtbEntry);
+        emit("MOV R8,0x6d48");
+        emit("MOV R9,0x0");
+        emit("ST.H R8[0x0],R9");                          // head and tail: empty
+        emit(String.format("LDDPC R8,0x%x", mtbPool));
+        emit("MOV PC,R8");
+        padTo(mtbPool);
+        word(block("clock_capture") ? 0x8001c300L : 0x80007340L);
+        finish("midi_thru_boot", mtbEnd);
+        if (block("midi_thru_in") && block("midi_thru_out") && block("midi_thru_boot")) {
+            wordPatch("midi_thru_uart_pool", 0x80009c9cL, mtiEntry,
+                "the UART's received bytes -> midi_thru_in, then the parser");
+            wordPatch("midi_thru_usb_pool", 0x800074f4L, mtiEntry,
+                "the USB task's received bytes -> midi_thru_in, then the parser");
+            // The sender's state dispatch, sixteen bytes: one call that sends
+            // a waiting realtime byte or answers where the state goes.
+            begin(0x80009b50L);
+            emit("MCALL PC[0x80009b58]");
+            emit("MOV PC,R12");
+            padTo(0x80009b58L);
+            word(mtoEntry);
+            padTo(0x80009b60L);
+            finish("midi_thru_out_hook", 0x80009b60L);
+        }
+        }; // end midiThruCaves
+        midiThruCaves.go();
 
         // Both cold-start defaults must agree. The persistent-settings loader
         // still runs afterward and restores any value explicitly saved from

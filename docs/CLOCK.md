@@ -119,6 +119,13 @@ release takes effect within a millisecond of the limit. Clock is followed
 only from a Start or Continue: clock that arrives before one, or comes back
 after a Stop or a release, is ignored until the next.
 
+Clock, Start, Continue and Stop received on either input also go out of
+MIDI out, whether or not the arp follows them, so gear downstream follows the
+same clock and transport. They are sent ahead of the keyboard's own queued
+messages, between two bytes of one if need be, which MIDI allows, so a clock
+leaves at most one byte (0.32 ms) behind whatever is being sent. Other
+system messages are not passed on.
+
 Swing and knob 2's spacing randomness change the length of the internal
 timer's steps, so they shape the internal tempo only. Steps on MIDI clock
 or on the clock jack are not swung.
@@ -272,6 +279,9 @@ pool. It no longer executes the bytes at 0x800021e8 as loads/stores.
 | Deadline, sized from the accepted edge | 0x8001bd40 |
 | MIDI clock and Start stamps | 0x80024344 / 0x8002435c |
 | MIDI clock release, behind the 1 kHz arm's tests at 0x80004f66 | 0x80024374 |
+| MIDI thru: queue in, on the parser's words 0x80009c9c and 0x800074f4 | 0x800243c4 |
+| MIDI thru: send first, behind the MIDI-out sender's dispatch at 0x80009b50 | 0x80024408 |
+| MIDI thru: queue emptied at boot, on persist_boot's word 0x8001d5f8 | 0x8002447c |
 
 The page at 0x8001c000–0x8001c1ff, once proposed and left empty, is now spent:
 the remap and the fast trigger sit in it, as the table above records, and the
@@ -298,6 +308,7 @@ unfinished edits do not write.
 | 0x6260–0x62df | Timestamp FIFO |
 | 0x62f6 | Millisecond count at the last accepted edge |
 | 0x6d46 | Millisecond count at the last MIDI clock or Start |
+| 0x6d48..0x6d51 | MIDI thru queue: head, tail and eight realtime bytes for MIDI out |
 
 With `[diagnostics].clock_latency`, `0x6032` and `0x6034` published pair —
 max edge-to-claim / max edge-to-gate with a clock present, min / max

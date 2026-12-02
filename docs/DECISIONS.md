@@ -48,6 +48,35 @@ owner chose 2.6 s.
   steps by whole ticks (two of the six ticks in a sixteenth at full
   travel). Left for the owner to decide.
 
+**MIDI clock goes out of MIDI out.** Asked by the same player: clocking the
+218e, the clock should carry on to what is plugged into its MIDI out. The
+factory sends nothing it receives. The owner chose all four transport bytes
+(Clock, Start, Continue, Stop), always, built in rather than an option.
+
+- midi_thru_in sits on the byte parser's two words, so it sees every byte of
+  both inputs, and queues those four (eight places, seven usable, a full
+  queue drops the newest). midi_thru_out, behind the MIDI-out sender's state
+  dispatch, sends a waiting byte on the next TX-empty interrupt and leaves
+  the sender's state alone, so a realtime byte can go between the bytes of a
+  queued message. midi_thru_boot empties the queue at boot: SRAM survives a
+  DFU and a restart, and a stale Start sent at power-up would start
+  whatever is downstream. The emulation harness zeroes RAM before every
+  check, so only the check that plants a queue and runs the boot clear can
+  see that.
+- Rejected: putting the bytes on the factory's own queue, which holds 2- and
+  3-byte messages (a clock would go out with two stray bytes) and makes a
+  clock wait behind up to 32 messages, about a millisecond each.
+- Evidence: `SettingsRegression.midiThru`, 72 assertions: the words, the
+  boot clear, both inputs' bytes (the four queued, a note's status and
+  other system bytes not, each still parsed), a full queue, the USART's
+  handler run one interrupt at a time with a clock first and a Stop between
+  a queued note's bytes, and the interrupt turned off when both queues are
+  empty. It fails on the image without thru and on seven neutered builds:
+  nothing queued, too much queued, the interrupt not enabled, the queue not
+  popped, no boot clear, no full check, the queue skipped.
+- Not reached: the USART itself, a downstream device, and timing on the
+  instrument.
+
 **USB MIDI is read on every pass of the main loop** (cdbe64f, 2026-10-29).
 The factory skipped its whole USB task while a packet the host had not
 taken stood, so the keyboard went deaf to USB MIDI until it next sent
