@@ -7,6 +7,8 @@
 // Run via tools/test_persistence.py; see docs/PLAN-SETTINGS.md.
 //@category Buchla218.Tests
 import java.nio.file.*;
+import ghidra.app.emulator.MemoryAccessFilter;
+import ghidra.program.model.address.AddressSpace;
 import java.util.*;
 import java.util.zip.CRC32;
 
@@ -91,7 +93,62 @@ public class SettingsRegression extends PersistenceRegression {
     static final long CAL=0x6a6b, CALSTAMP=0x6d40, CALENTRY=0x6d44;
     static final long CALCMD=0x80020200L, CALNOTE=0x80020240L, CALPITCH=0x80020290L, CALSTORE=0x800202e0L;
     static final long CALBARE=0x80020310L, CALARP=0x80020330L, CALKEY=0x80020350L;
+    // The main loop's USB task (0x80007428), reached from the loop's own
+    // gate at 0x80007c5a up to the dispatcher's MCALL after it; the task's
+    // enable (state+0x348); the factory MIDI receive, the MIDI task that
+    // flushes, USB_USBTask and the received-byte handler the task feeds;
+    // usb_flush_gate and usb_receive_keep on the task's flush and receive
+    // words; the MIDI interface block.
+    static final long USB_GATE=0x80007c5aL, USB_GATE_END=0x80007c66L, USB_TASK_ON=S+0x348;
+    static final long USB_RECEIVE=0x8000c74cL, USB_MIDI_TASK=0x8000c55cL, USB_DEVICE_TASK=0x8000ed48L, USB_BYTE=0x80008db4L;
+    static final long USB_FLUSH_WORD=0x80007504L, UFG=0x80024310L, USB_RECEIVE_WORD=0x800074fcL, URK=0x80024328L, USB_IFACE=0x95c;
+    // MIDI clock released when it falls silent: the factory's MIDI-running
+    // byte and RATE's external-only byte, the 1 ms count and the stamp, the
+    // tick divider the factory's Stop resets, the factory's clock, Start
+    // and Stop, the 1 kHz arm with its internal-tick path and its skip, and
+    // midi_clock_stamp, midi_start_stamp and midi_clock_release.
+    static final long MIDI_RUN=S+0x2da, RATE_EXT=S+0x34c, MS1=0x61e6, MIDI_STAMP=0x6d46, MIDI_DIV=0x390e;
+    static final long MIDI_CLOCK=0x80008c6cL, MIDI_START=0x8000880cL, MIDI_STOP=0x80008824L, MIDI_PARSER=0x80008db4L;
+    static final long ARM17=0x80004f66L, ARM17_TICK=0x80004f86L, ARM17_SKIP=0x80004faeL;
+    static final long MCS=0x80024344L, MSS=0x8002435cL, MCR=0x80024374L;
+    // With midiProbe the factory's clock routine is recorded and returned
+    // from, the arm's internal-tick path is counted and skipped to the arm's
+    // end, and the factory's Stop is recorded with the interrupt mask it
+    // runs under and then runs.
+    // With realClock the factory's clock routine runs, and what it posts
+    // through the event poster (0x800103bc) is recorded instead of queued:
+    // event 9 is an arp step.  The 1 ms task's own call on into the factory
+    // timer callback is returned from.  The cave's reads of the MIDI byte
+    // and of the stamp record the interrupt mask they run under.
+    boolean midiProbe, realClock; int internalTicks;
+    final List<String> midiCalls=new ArrayList<>(), maskAtRead=new ArrayList<>();
+    final List<Integer> midiEvents=new ArrayList<>();
+    static final long EVENT_POST=0x800103bcL, MS_TASK=0x8001bb70L, MS_FACTORY=0x800076b0L;
+    // MIDI clock thru: the queue at 0x6d48 (head, tail, eight bytes), the
+    // USART's handler and the end of it before RETE, its sender's state, the
+    // USART's registers, the factory's write to it, midi_thru_in, _out and
+    // _boot.  With thruProbe the write is recorded and answers "sent".
+    static final long THRU=0x6d48, UART_ISR=0x80009b34L, UART_ISR_END=0x80009c7aL, SENDER_STATE=0x2f74;
+    static final long USART=0xffff1c00L, USART_WRITE=0x80012924L, USART_READ=0x80012968L, USART_INIT=0x8000b438L;
+    static final long MTI=0x800243d0L, MTP=0x800243fcL, MTP_STORE=MTP+0x36, MTO=0x80024454L, MTB=0x800244d0L, MTR=0x800244e0L, MTR_IER=MTR+0x10;
+    // With thruProbe the USART's write is recorded and answers "sent"; with
+    // rxError its read answers a receive error (7, an overrun), and the initialiser the
+    // handler then calls is recorded; the queue's store records the
+    // interrupt mask it runs under.  7 is the read's answer for an overrun;
+    // the handler takes the same path for a framing (6) or parity (8) error.
+    boolean thruProbe, rxError;
+    final List<Integer> wire=new ArrayList<>();
+    final List<String> uartEvents=new ArrayList<>(), maskAtPut=new ArrayList<>();
     long wdtFirst=-1, wdtSecond=-1, keyAtArm=-1, keyAtSpin=-1; int restarts;
+    // With usbProbe the four USB routines above are recorded rather than
+    // run, in the order the task reaches them; the receive hands over the
+    // packets queued in usbIn, one a call, and then reports none.  A packet
+    // it hands over clears the stall byte, as the factory's does: its read
+    // (0x8000d394) opens with the endpoint wait, which clears the byte when
+    // it finds the OUT bank full (0x8000da54).
+    boolean usbProbe;
+    final List<String> usbCalls=new ArrayList<>();
+    final ArrayDeque<int[]> usbIn=new ArrayDeque<>();
     // What the restart sends and when.  Port one's packets as its queue
     // writer is handed them (the ring fills for real: no interrupt drains it
     // here), port two's notes, and where each list stood when the watchdog's
@@ -133,6 +190,37 @@ public class SettingsRegression extends PersistenceRegression {
     // and copies; a write without erase can only clear bits.
     @Override void step() throws Exception {
         long p=pc();
+        if(usbProbe) {
+            if(p==USB_RECEIVE) {
+                int[] packet=usbIn.poll();
+                usbCalls.add("receive "+Long.toHexString(reg("R12")));
+                if(packet!=null) { for(int i=0;i<4;i++) w(reg("R11")+i,1,packet[i]); w(STALLED,1,0); }
+                e.writeRegister("R12",packet==null?0:1); ret(); return;
+            }
+            if(p==USB_MIDI_TASK) {
+                usbCalls.add("flush "+Long.toHexString(reg("R12"))+" back to "+Long.toHexString(reg("LR")));
+                ret(); return;
+            }
+            if(p==USB_DEVICE_TASK) { usbCalls.add("control"); ret(); return; }
+            if(p==USB_BYTE) { usbCalls.add("byte "+Long.toHexString(reg("R12")&255)); ret(); return; }
+        }
+        if(thruProbe&&p==USART_WRITE) { wire.add((int)(reg("R11")&0xff)); e.writeRegister("R12",0); ret(); return; }
+        if(thruProbe&&p==MTP_STORE) maskAtPut.add((reg("SR")&0x10000)!=0?"masked":"open");
+        if(thruProbe&&rxError&&p==USART_READ) { e.writeRegister("R12",7); ret(); return; }
+        if(thruProbe&&rxError&&p==USART_INIT) { uartEvents.add("init"); ret(); return; }
+        if(thruProbe&&p==0x8001c300L) { uartEvents.add("clock init"); ret(); return; }
+        if(midiProbe) {
+            if(p==MCR+0x0c||p==MCR+0x1e) maskAtRead.add(((reg("SR")&0x10000)!=0?"masked":"open"));
+            if(p==EVENT_POST&&realClock) { midiEvents.add((int)r(reg("R12"),4)); ret(); return; }
+            if(p==MS_FACTORY) { ret(); return; }
+            if(p==MIDI_CLOCK&&!realClock) {
+                long lr=reg("LR");
+                midiCalls.add("clock back to "+(lr>MIDI_PARSER&&lr<MIDI_PARSER+0x90?"the parser":Long.toHexString(lr)));
+                ret(); return;
+            }
+            if(p==ARM17_TICK) { internalTicks++; jump(ARM17_SKIP); return; }
+            if(p==MIDI_STOP) midiCalls.add("stop, interrupts "+((reg("SR")&0x10000)!=0?"masked":"open"));
+        }
         if(stubChain&&p==CHAIN) { ret(); return; }
         // The pattern gate's hit calls the real selector through knob 1's
         // dispatcher; answering 77 there tells a hit from a rest (-1).
@@ -1461,6 +1549,302 @@ public class SettingsRegression extends PersistenceRegression {
         check("nothing was sent",sent.isEmpty());
         println("PASS calibration mode: the words, every gate's arguments both ways, the expiry and the command");
     }
+    // USB MIDI while the host leaves a packet untaken (2026-10-29).  The
+    // factory's endpoint wait sets the stall byte when an IN packet goes
+    // untaken for 100 ms, and the factory main loop skipped its whole USB
+    // task while it stood: no MIDI read and no control request answered
+    // until a later send got through.  One pass of the loop from its own
+    // gate, with the byte clear and standing: the task reads the host's
+    // note into the factory's parser and answers control requests either
+    // way, and only the flush, the part that waits on the host, waits for
+    // the byte to clear.  The flush is reached through usb_flush_gate with
+    // the interface in R12 and the task's own return in LR.  A packet the
+    // receive takes clears the byte inside the factory's receive, and
+    // usb_receive_keep puts it back, so a host that sends without reading
+    // never opens the flush.
+    void usbStall() throws Exception {
+        fresh();
+        w(USB_TASK_ON,1,1);        // set by the factory just ahead of its loop
+        w(USB+0x8c,4,0x80);        // the receive ring's free bytes, as its init leaves them
+        List<String> note=Arrays.asList("receive 95c","byte 90","byte 3c","byte 64","receive 95c");
+        usbProbe=true;
+        try {
+            for(int stalled=0;stalled<2;stalled++) {
+                String m=stalled==1?"with the stall byte standing":"with the stall byte clear";
+                w(STALLED,1,stalled); usbCalls.clear(); usbIn.clear();
+                usbIn.add(new int[]{0x09,0x90,60,100});
+                call(USB_GATE,USB_GATE_END);
+                List<String> want=new ArrayList<>(note);
+                if(stalled==0) want.add("flush 95c back to 800074e2");
+                want.add("control");
+                check(m+", one pass of the main loop reads the host's note into the parser, "
+                    +(stalled==1?"holds the flush":"flushes")+" and answers control requests: "+usbCalls,
+                    usbCalls.equals(want));
+                check(m+", the pass leaves the byte as it found it",r(STALLED,1)==stalled);
+            }
+            w(STALLED,1,1); usbCalls.clear(); usbIn.clear();
+            List<String> want=new ArrayList<>();
+            for(int pass=0;pass<3;pass++) {
+                usbIn.add(new int[]{0x09,0x90,60,100});
+                call(USB_GATE,USB_GATE_END);
+                want.addAll(note); want.add("control");
+            }
+            check("pass after pass with the byte standing and a note from the host each time, the task reads and answers and never flushes: "+usbCalls,
+                usbCalls.equals(want));
+            check("and the byte still stands",r(STALLED,1)==1);
+            usbCalls.clear();
+            for(int pass=0;pass<2;pass++) call(USB_GATE,USB_GATE_END);
+            check("with nothing from the host, the same without the note: "+usbCalls,
+                usbCalls.equals(Arrays.asList("receive 95c","control","receive 95c","control")));
+        } finally { usbProbe=false; w(STALLED,1,0); }
+        check("the task's flush word names usb_flush_gate, and the gate the factory's MIDI task",
+            r(USB_FLUSH_WORD,4)==UFG&&r(UFG+0x14,4)==USB_MIDI_TASK);
+        check("the task's receive word names usb_receive_keep, and the keeper the factory's receive",
+            r(USB_RECEIVE_WORD,4)==URK&&r(URK+0x18,4)==USB_RECEIVE);
+        println("PASS USB: the main loop reads MIDI and answers control requests whatever the stall byte, holds only the flush while it stands, and a received packet leaves it standing");
+    }
+    // MIDI clock released when it falls silent (2026-12-02).  A Start or
+    // Continue sets the factory's MIDI-running byte and the arp then steps
+    // only on received clock; the factory clears the byte on a Stop and on
+    // nothing else, so a clock that ended without one - a pulled cable - left
+    // the arp stopped and RATE dividing nothing until a power cycle.  Both
+    // inputs hand their bytes to the factory's byte parser (the UART
+    // interrupt for DIN, the main loop's USB task for USB), and these checks
+    // feed it the realtime bytes themselves.  Start, Continue and every clock
+    // stamp the 1 ms count and go on to the factory routine; the 1 kHz arm
+    // runs the factory's Stop, with interrupts masked, once the count is more
+    // than 2600 ms past the stamp, and then answers its own two tests, so the
+    // internal tick resumes in the same millisecond.  Held to 2600:
+    // clock_release_ms is the jack's, and this image's default.
+    void arm17(int ms) throws Exception { w(MS1,2,ms&0xffff); call(ARM17,ARM17_SKIP); }
+    void midiByte(int b) throws Exception { e.writeRegister("R12",b); call(MIDI_PARSER); }
+    void midiClockRelease() throws Exception {
+        fresh();
+        check("the byte parser's realtime words: clock through midi_clock_stamp, Start and Continue through midi_start_stamp, Stop the factory's own; the USB packet parser's unreachable words untouched",
+            r(0x80009218L,4)==MCS&&r(0x8000921cL,4)==MSS&&r(0x80009220L,4)==MIDI_STOP
+            &&r(0x8000f14cL,4)==MIDI_CLOCK&&r(0x8000f150L,4)==MIDI_START&&r(0x8000f154L,4)==MIDI_STOP
+            &&r(MCS+0x14,4)==MIDI_CLOCK&&r(MSS+0x14,4)==MIDI_START);
+        check("the 1 kHz arm calls midi_clock_release, and the cave names the state and the factory's Stop",
+            r(ARM17,4)==0xf01f0003L&&r(ARM17+0xa,4)==MCR&&r(MCR+0x50,4)==S&&r(MCR+0x54,4)==MIDI_STOP&&r(MCR+0x58,4)==MTP);
+        check("the factory's MIDI-clock step gate asks seq_clock_enabled",r(0x800089eeL,4)==0xf01f5314L);
+        check("event 17 reaches the arm: its table entry names the DAC flush wrapper, which goes on to 0x80004f66",
+            r(0x8001485cL,4)==0x8001a600L&&r(0x8001a694L,4)==ARM17);
+        midiProbe=true;
+        try {
+            w(MS1,2,0x1234); e.writeRegister("R12",0); call(MS_TASK);
+            check("the 1 ms timer's task, registered at 0x80007da0, advances the count the release reads",
+                r(0x80007da0L,4)==MS_TASK&&r(MS1,2)==0x1235);
+            int[] starts={0xfa,0xfb};
+            String[] names={"Start","Continue"};
+            for(int i=0;i<2;i++) {
+                String m=names[i]+": ";
+                w(RATE_EXT,1,0); w(MIDI_RUN,1,0); w(MIDI_STAMP,2,0); w(MS1,2,1000); w(THRU,2,0);
+                midiCalls.clear(); internalTicks=0;
+                midiByte(starts[i]);
+                check(m+"it sets the byte and stamps the count",r(MIDI_RUN,1)==1&&r(MIDI_STAMP,2)==1000);
+                arm17(1000+2600);
+                check(m+"2600 ms after it with no clock, still following MIDI: the internal tick holds",
+                    r(MIDI_RUN,1)==1&&internalTicks==0&&midiCalls.isEmpty());
+                w(S+0x308,2,0x200); w(S+0x340,1,1); w(MS1,2,2000); midiEvents.clear(); realClock=true;
+                for(int c=0;c<48;c++) midiByte(0xf8);
+                realClock=false;
+                long steps=midiEvents.stream().filter(x->x==9).count();
+                check(m+"while following, two beats of received clock reach the factory's divider and post arp steps (event 9): "+midiEvents,
+                    steps>=1&&r(MIDI_STAMP,2)==2000);
+                // With the arp switch off, a playing sequence still steps on
+                // the clock; with neither, nothing does.
+                w(S+0x340,1,0); w(S+0x341,1,0); w(0x6158,1,2); midiEvents.clear(); realClock=true;
+                for(int c=0;c<48;c++) midiByte(0xf8);
+                realClock=false;
+                check(m+"with the arp switch off and a sequence playing, the clock posts steps: "+midiEvents,midiEvents.contains(9));
+                w(0x6158,1,0); midiEvents.clear(); realClock=true;
+                for(int c=0;c<48;c++) midiByte(0xf8);
+                realClock=false;
+                check(m+"with the switch off and nothing playing, it posts none: "+midiEvents,!midiEvents.contains(9));
+                w(S+0x340,1,1);
+                w(MS1,2,3000); midiByte(0xf8);
+                check(m+"a clock stamps the count and reaches the factory's clock with the parser's return: "+midiCalls,
+                    r(MIDI_STAMP,2)==3000&&midiCalls.equals(Arrays.asList("clock back to the parser")));
+                midiCalls.clear();
+                arm17(3000+2600);
+                check(m+"2600 ms after the last clock, still following, and nothing queued for MIDI out",r(MIDI_RUN,1)==1&&internalTicks==0&&midiCalls.isEmpty()&&thruWaiting()==0);
+                w(S+0x308,2,0x2c0); for(int k=1;k<=12;k++) w(MIDI_DIV+k,1,0x55);
+                maskAtRead.clear(); w(THRU,2,0);
+                arm17(3000+2601);
+                check(m+"the release also queues a Stop for MIDI out, for gear following through the thru",
+                    thruWaiting()==1&&r(THRU+2,1)==0xfc);
+                boolean divReset=r(MIDI_DIV+1,1)==0x0b; for(int k=2;k<=12;k++) divReset&=r(MIDI_DIV+k,1)==0;
+                check(m+"2601 ms after it, the factory's Stop runs once with interrupts masked, the byte clears and the internal tick runs in the same millisecond: "+midiCalls+" ticks="+internalTicks,
+                    r(MIDI_RUN,1)==0&&midiCalls.equals(Arrays.asList("stop, interrupts masked"))&&internalTicks==1);
+                check(m+"the byte and the stamp were read with interrupts masked: "+maskAtRead,
+                    maskAtRead.equals(Arrays.asList("masked","masked")));
+                check(m+"the Stop reset the tick divider as a received Stop does",divReset);
+                midiCalls.clear();
+                arm17(3000+2602);
+                check(m+"the next millisecond ticks again and stops nothing",r(MIDI_RUN,1)==0&&internalTicks==2&&midiCalls.isEmpty());
+                w(MS1,2,4000); midiEvents.clear(); realClock=true;
+                for(int c=0;c<48;c++) midiByte(0xf8);
+                realClock=false; midiCalls.clear();
+                check(m+"after the release, two beats of clock with no Start post no arp step: "+midiEvents,
+                    r(MIDI_RUN,1)==0&&!midiEvents.contains(9));
+                arm17(4000+2601);
+                check(m+"and the internal tick carries on",r(MIDI_RUN,1)==0&&internalTicks==3&&midiCalls.isEmpty());
+                w(S+0x340,1,0);
+                midiByte(starts[i]); midiByte(0xfc);
+                check(m+"a received Stop still clears the byte at once",r(MIDI_RUN,1)==0);
+            }
+            midiCalls.clear(); internalTicks=0;
+            w(MS1,2,0xfff0); midiByte(0xfa);
+            arm17(0xfff0+2600);
+            check("across the counter's wrap, 2600 ms after Start still follows",r(MIDI_RUN,1)==1&&internalTicks==0);
+            arm17(0xfff0+2601);
+            check("and 2601 ms releases",r(MIDI_RUN,1)==0&&internalTicks==1);
+            midiCalls.clear(); internalTicks=0;
+            w(RATE_EXT,1,1); w(MS1,2,100); midiByte(0xfa);
+            arm17(100+2601);
+            check("with RATE at its external-only minimum the release still happens and the internal tick still does not: "+midiCalls,
+                r(MIDI_RUN,1)==0&&internalTicks==0&&midiCalls.equals(Arrays.asList("stop, interrupts masked")));
+            w(RATE_EXT,1,0); w(MIDI_RUN,1,0); w(MIDI_STAMP,2,0); for(int k=1;k<=12;k++) w(MIDI_DIV+k,1,0x55);
+            midiCalls.clear(); internalTicks=0;
+            for(long sr:new long[]{0,0x10000}) {
+                e.writeRegister("SR",sr); arm17(40000);
+                check("not following MIDI, the arm ticks, stops nothing and returns the caller's interrupt mask ("+sr+")",
+                    (e.readRegister("SR").longValue()&0x10000)==sr&&midiCalls.isEmpty());
+                w(MIDI_RUN,1,1); w(MIDI_STAMP,2,40000); e.writeRegister("SR",sr); arm17(40000+2601);
+                check("releasing, the arm returns the caller's interrupt mask ("+sr+")",
+                    (e.readRegister("SR").longValue()&0x10000)==sr&&r(MIDI_RUN,1)==0);
+                w(MIDI_RUN,1,0); for(int k=1;k<=12;k++) w(MIDI_DIV+k,1,0x55); midiCalls.clear();
+            }
+            e.writeRegister("SR",0);
+            check("the arm ticked on each of those four calls",internalTicks==4);
+        } finally { midiProbe=false; e.writeRegister("SR",0); }
+        println("PASS MIDI clock: Start, Continue and every clock stamp the count through the byte parser; 2600 ms of silence runs the factory's Stop with interrupts masked and the internal tick resumes; clock without a Start is not followed; a Stop still clears at once");
+    }
+    // MIDI clock thru (2026-12-02).  The factory's MIDI out carries only the
+    // keyboard's own messages.  Clock, Start, Continue and Stop received on
+    // either input go into a queue on their way to the parser, and the
+    // USART's TX-empty interrupt sends a waiting one before the next byte of
+    // its own queue.  These checks hand the parser's two words the bytes,
+    // queue a note on the factory's own queue, and run the USART's handler
+    // one interrupt at a time, recording each byte it writes.
+    void thruByte(long word,int b) throws Exception { e.writeRegister("R12",b); call(r(word,4)); }
+    void txEmpty() throws Exception { w(USART+0x14,4,0x202); call(UART_ISR,UART_ISR_END); }
+    int thruWaiting() { return (int)((r(THRU,1)-r(THRU+1,1))&7); }
+    // Every write to the USART's IER and IDR, in order, while thruProbe: the
+    // register's own value is what the last write left, which cannot tell
+    // "enabled, then 1 written" from "1 written".
+    void logUartWrites() {
+        final AddressSpace memory=e.getProgram().getAddressFactory().getDefaultAddressSpace();
+        e.getEmulator().addMemoryAccessFilter(new MemoryAccessFilter() {
+            @Override protected void processRead(AddressSpace space,long offset,int size,byte[] values) {}
+            @Override protected void processWrite(AddressSpace space,long offset,int size,byte[] values) {
+                if(!thruProbe||space!=memory||size!=4||(offset!=USART+0x8&&offset!=USART+0xc)) return;
+                long v=0; for(byte b:values) v=(v<<8)|(b&255);
+                uartEvents.add((offset==USART+0x8?"IER ":"IDR ")+Long.toHexString(v));
+            }
+        });
+    }
+    void midiThru() throws Exception {
+        fresh(); logUartWrites();
+        check("the parser's two words go through midi_thru_in, which goes on to the parser; the sender's dispatch calls midi_thru_out; persist_boot's call into the clock's initialiser goes through midi_thru_boot",
+            r(0x80009c9cL,4)==MTI&&r(0x800074f4L,4)==MTI&&r(MTI+0x24,4)==MIDI_PARSER&&r(MTI+0x28,4)==MTP
+            &&r(0x80009ca0L,4)==MTR&&r(MTR+0x18,4)==USART_INIT
+            &&r(0x80009b50L,4)==0xf01f0002L&&r(0x80009b58L,4)==MTO
+            &&r(0x8001d5f8L,4)==MTB&&r(MTB+0xc,4)==0x8001c300L);
+        thruProbe=true; uartEvents.clear();
+        w(THRU,2,0x0503); call(MTB);
+        check("midi_thru_boot empties a queue SRAM kept, and goes on into the clock's initialiser: "+Long.toHexString(r(THRU,2))+" "+uartEvents,
+            r(THRU,2)==0&&uartEvents.equals(Arrays.asList("clock init")));
+        try {
+            for(long word:new long[]{0x80009c9cL,0x800074f4L}) {
+                String m=(word==0x80009c9cL?"the UART's":"the USB task's")+" byte: ";
+                w(THRU,2,0); w(USART+0x8,4,0);
+                for(int b:new int[]{0x90,0xf9,0xfd,0xfe,0xff,0xf0,0xf7}) thruByte(word,b);
+                check(m+"a note's status, the undefined and other system bytes are not queued",thruWaiting()==0&&r(USART+0x8,4)==0);
+                for(int b:new int[]{0xf8,0xfa,0xfb,0xfc}) thruByte(word,b);
+                check(m+"Clock, Start, Continue and Stop are queued in order and the TX-empty interrupt is enabled",
+                    thruWaiting()==4&&r(THRU+2,1)==0xf8&&r(THRU+3,1)==0xfa&&r(THRU+4,1)==0xfb&&r(THRU+5,1)==0xfc
+                    &&r(USART+0x8,4)==0x200);
+                check(m+"and each still reaches the parser: Start set the MIDI-running byte and Stop cleared it",r(MIDI_RUN,1)==0);
+                thruByte(word,0xfa);
+                check(m+"(Start alone leaves it set)",r(MIDI_RUN,1)==1);
+                thruByte(word,0xfc);
+            }
+            // The queue holds seven, and a full one drops its oldest: a Stop
+            // behind a burst of clocks is kept.
+            w(THRU,2,0);
+            for(int i=0;i<7;i++) thruByte(0x80009c9cL,0xf8);
+            check("seven clocks fill the queue",thruWaiting()==7);
+            thruByte(0x80009c9cL,0xfc);
+            check("a Stop arriving at the full queue is kept and the oldest clock goes: "+thruWaiting(),thruWaiting()==7);
+            w(SENDER_STATE,4,0); w(RING+0x60,4,r(RING+0x64,4)); wire.clear();
+            for(int i=0;i<8;i++) txEmpty();
+            check("seven TX-empty interrupts send six clocks and the Stop, and the eighth finds both queues empty: "+wire,
+                wire.equals(Arrays.asList(0xf8,0xf8,0xf8,0xf8,0xf8,0xf8,0xfc))&&thruWaiting()==0);
+            // Head and tail out of range (SRAM before any boot clear) index
+            // inside the queue, through 7.
+            for(int k=0;k<8;k++) w(THRU+2+k,1,0);
+            w(0x6e47,1,0);
+            w(THRU,2,0xfdf9); thruByte(0x80009c9cL,0xf8);
+            check("a head and tail out of range are read through 7: the byte lands in slot 5 of the queue and nowhere past it",
+                r(THRU+2+5,1)==0xf8&&r(0x6e47,1)==0&&r(0x6d52,1)==0);
+            // The store runs masked whoever calls, open or not.
+            w(THRU,2,0); maskAtPut.clear(); e.writeRegister("SR",0);
+            thruByte(0x800074f4L,0xf8);
+            check("the queue's store runs with interrupts masked though its caller had them open, and the caller's mask comes back: "+maskAtPut,
+                maskAtPut.equals(Arrays.asList("masked"))&&(e.readRegister("SR").longValue()&0x10000)==0);
+            w(THRU,2,0); e.writeRegister("SR",0x10000);
+            thruByte(0x800074f4L,0xf8);
+            check("a caller that had interrupts masked gets them back masked",(e.readRegister("SR").longValue()&0x10000)!=0);
+            e.writeRegister("SR",0);
+            // A tail out of range, the queue full: the oldest goes and seven
+            // still wait.  And the sender reads both indexes through 7.
+            for(int k=0;k<8;k++) w(THRU+2+k,1,0xf8);
+            w(THRU,2,0x050e); thruByte(0x80009c9cL,0xfa);
+            check("a tail out of range is read through 7: the full queue drops its oldest and seven still wait",
+                (int)((r(THRU,1)-r(THRU+1,1))&7)==7&&r(THRU+2+5,1)==0xfa);
+            for(int k=0;k<8;k++) w(THRU+2+k,1,0);
+            w(THRU+2+3,1,0xf8); w(THRU+2+0xb,1,0xaa);
+            w(THRU,2,0x0c0b); w(SENDER_STATE,4,0); w(RING+0x60,4,r(RING+0x64,4)); wire.clear();
+            txEmpty();
+            check("the sender reads head and tail through 7: it sends slot 3, not the byte past the queue: "+wire,
+                wire.equals(Arrays.asList(0xf8)));
+            w(THRU+2+0xb,1,0);
+            // A clock packet through the real USB task.
+            w(THRU,2,0); w(USB_TASK_ON,1,1); w(USB+0x8c,4,0x80); w(STALLED,1,0);
+            usbProbe=true; usbCalls.clear(); usbIn.clear(); maskAtPut.clear();
+            try { usbIn.add(new int[]{0x0f,0xf8,0x00,0x00}); call(USB_GATE,USB_GATE_END); } finally { usbProbe=false; }
+            check("a clock packet through the USB task is queued for MIDI out inside the task's masked section, and still reaches the parser: "+usbCalls+" "+maskAtPut,
+                thruWaiting()==1&&r(THRU+2,1)==0xf8&&maskAtPut.equals(Arrays.asList("masked"))&&usbCalls.contains("byte f8"));
+            // A note on the factory's queue, a clock waiting: the clock goes
+            // first, and a Stop arriving mid-message goes between its bytes.
+            w(THRU,2,0); w(SENDER_STATE,4,0); w(RING+0x60,4,r(RING+0x64,4)); wire.clear();
+            w(0x7000,1,0x90); w(0x7001,1,0x3c); w(0x7002,1,0x64);
+            e.writeRegister("R12",RING); e.writeRegister("R11",0x7000); call(QUEUE);
+            thruByte(0x80009c9cL,0xf8);
+            txEmpty(); txEmpty();
+            check("a waiting clock goes out before the queued note's first byte: "+wire,wire.equals(Arrays.asList(0xf8,0x90)));
+            thruByte(0x800074f4L,0xfc);
+            txEmpty(); txEmpty(); txEmpty();
+            check("a Stop received mid-message goes between the note's bytes, which follow unchanged: "+wire,
+                wire.equals(Arrays.asList(0xf8,0x90,0xfc,0x3c,0x64))&&r(SENDER_STATE,4)==0);
+            w(USART+0xc,4,0);
+            txEmpty();
+            check("with both queues empty the next interrupt sends nothing and the sender turns the interrupt off: "+wire,
+                wire.size()==5&&(r(USART+0xc,4)&0x200)!=0);
+            // A receive error: the handler re-initialises the USART, which
+            // turns every interrupt off; TX empty comes back on after it, so a
+            // clock waiting goes out on the next interrupt.
+            w(THRU,2,0); thruByte(0x80009c9cL,0xf8); wire.clear(); uartEvents.clear();
+            rxError=true;
+            try { w(USART+0x14,4,0x001); call(UART_ISR,UART_ISR_END); } finally { rxError=false; }
+            check("a receive error re-initialises the USART, then TX empty is turned back on, then the handler's receive: "+uartEvents,
+                uartEvents.equals(Arrays.asList("init","IER 200","IER 1")));
+            txEmpty();
+            check("and with TX empty back on, the waiting clock goes out on the next interrupt: "+wire,wire.equals(Arrays.asList(0xf8)));
+        } finally { thruProbe=false; }
+        println("PASS MIDI thru: Clock, Start, Continue and Stop from either input go out of MIDI out ahead of queued bytes, other bytes do not; the queue holds seven and empties at boot");
+    }
     @Override public void run() throws Exception {
         String[] args=getScriptArgs();
         String mode=args[0]; seq=mode.contains("seq"); clock=mode.contains("clock");
@@ -1471,7 +1855,7 @@ public class SettingsRegression extends PersistenceRegression {
         props.load(Files.newBufferedReader(Paths.get(args[1])));
         record=Files.readAllBytes(Paths.get(args[2]));
         try {
-            defaults(); loads(); rejections(); slots(); reloads(); stripHalfway(); strayDataEntry(); receive(); commits(); restartQuiet(); dumps(); knobs(); patterns(); latch(); sequencer(); jack(); pressure(); state(); clock(); tunings(); transposeMode(); bootGuard(); calibration();
+            defaults(); loads(); rejections(); slots(); reloads(); stripHalfway(); strayDataEntry(); receive(); commits(); restartQuiet(); dumps(); knobs(); patterns(); latch(); sequencer(); jack(); pressure(); state(); clock(); tunings(); transposeMode(); bootGuard(); calibration(); usbStall(); midiClockRelease(); midiThru();
             println("SETTINGS REGRESSION PASS: "+mode+", "+checks+" assertions; no physical flash testing, no real reset.");
         } finally { if(e!=null)e.dispose(); }
     }

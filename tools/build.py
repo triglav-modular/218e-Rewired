@@ -1468,6 +1468,11 @@ RAM_REGIONS = [
     # on before anything reads them, so neither needs clearing at boot.
     (0x6D40, 0x6D44, "calibration mode: the millisecond count at the last note-on"),
     (0x6D44, 0x6D45, "calibration mode: the pitch-table entry it plays, 0..79"),
+    # midi_clock_stamp and midi_start_stamp write it before the factory sets
+    # the MIDI-running byte, so midi_clock_release never reads it unwritten.
+    (0x6D46, 0x6D48, "MIDI clock: the millisecond count at the last clock or Start"),
+    # midi_thru_boot empties it at every boot, before the UART or USB can fill it.
+    (0x6D48, 0x6D52, "MIDI thru: queue head, tail and eight realtime bytes for MIDI out"),
     # Above the declared map, in RAM nothing else reaches: measured on
     # 2026-09-13, the deepest stack across a sounding scan, preset and jack
     # movement, a completed take with its flash save and a cold boot came to
@@ -2052,9 +2057,9 @@ def main() -> None:
         "pitch_remap": pitch_table(cfg, read_calibration(calibration)),
     }
     print("  pitch offset: " + (
-        "three semitones - the bottom key sounds three above the 0 V pitch (208, 208r, 208p)"
+        "three semitones - for a 208 tuned to 55 Hz"
         if cfg["pitch"].get("bottom_key_semitone", BOTTOM_KEY_INDEX)
-        else "none - the bottom key sounds the 0 V pitch (208c)"))
+        else "none - for a 208 tuned to 32.7 Hz"))
     print("  preset voltages: " + (
         "quantised to the selected tuning when added to the pitch"
         if cfg.get("presets", {}).get("quantize") else "added to the pitch as they are"))

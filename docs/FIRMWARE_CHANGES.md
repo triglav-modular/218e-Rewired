@@ -1,7 +1,7 @@
 # What this firmware changes
 
 Custom firmware for the **Buchla 218e V3**, built from your own copy of
-Buchla's v36.9 image. Everything below is optional — the builder page turns
+Buchla's v36.9 image. Everything below except the MIDI section is optional — the builder page turns
 each part on or off, and anything left off should (hopefully) behave exactly as the factory
 firmware does.
 
@@ -66,6 +66,25 @@ pitch toward it; at zero it is off.
 
 - **Knob 4** adds global vibrato, depth and rate rising together, up to
   about a third of a semitone.
+
+## MIDI
+
+The keyboard keeps reading USB MIDI and answering the computer even when the
+computer leaves something the keyboard sent uncollected, which can happen at
+power-on. Every build carries this; it is not an option.
+
+The factory firmware stops listening in that case until the keyboard next
+sends something the computer takes, so notes and settings sent to it go
+unheard. If a MIDI program asked the keyboard anything meanwhile, the factory
+firmware can also freeze when it starts listening again, until it is switched
+off and on.
+
+When MIDI clock stops without a Stop message, for example when the cable is
+pulled, the arpeggiator goes back to its own tempo after 2.6 seconds, and a
+Stop goes out of MIDI out. Clock, Start, Continue and Stop received over USB
+or MIDI in also go out of MIDI out, so gear plugged into it follows the same
+clock. Swing and knob 2's random spacing shape the keyboard's own tempo, not
+MIDI clock; trigger patterns follow MIDI clock too.
 
 ---
 

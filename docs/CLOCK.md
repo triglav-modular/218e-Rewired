@@ -96,8 +96,8 @@ saving. Explicit STOP cancels preview and completes the take; see
 
 The effective enable (`sequence playing OR arp enabled`) is used by tempo
 conditioning at `0x80002b30`, the factory enable-change detector and setup at
-`0x80002ac4`/`0x80002c2c`, timer dispatch at `0x80004f86`, and external input
-dispatch. `0x8001d600` computes it; `0x8001d640` wraps the actual pad transport
+`0x80002ac4`/`0x80002c2c`, timer dispatch at `0x80004f86`, external input
+dispatch, and the MIDI clock's step gate at `0x800089ee`. `0x8001d600` computes it; `0x8001d640` wraps the actual pad transport
 and calls the factory tempo/setup routine after publishing the new mode.
 Transport discards old FIFO entries in a short SR-preserving critical section.
 The GPIO capture code and qualification thresholds are unchanged.
@@ -107,6 +107,39 @@ presets on pad release, even during playback. These explicit flash saves
 can briefly stall clock/output processing and miss incoming edges; the
 normal 0.5–200 Hz clock tests do not guarantee gapless flash writes.
 See [PERSISTENCE.md](PERSISTENCE.md).
+
+## MIDI clock
+
+A MIDI Start or Continue, over USB or DIN, puts the arp on MIDI clock: it
+steps on received clock, and RATE picks how many of the 24 ticks per quarter
+note make a step. At RATE's very bottom (raw reading 1 or less) the factory
+makes no step from MIDI clock at all. A sequence playing with the arp switch
+off steps on MIDI clock the same way; a MIDI Start does not restart it from
+its first step, and a MIDI Stop or a release leaves it playing on RATE's
+tempo, as the sequencer's own PLAY and STOP are what start and stop it. With
+MIDI clock and the clock jack both running, both step the arp or the
+sequence. A Stop hands the arp back to RATE's
+internal tempo, or, at RATE's external-only minimum, to the clock jack, and
+so does `clock_release_ms` (2600 ms, the clock jack's release) with no clock
+and no Start, since a source that is switched off or unplugged sends no
+Stop. The release takes effect within a millisecond of the limit. Clock is
+followed only from a Start or Continue: clock that arrives before one, or
+comes back after a Stop or a release, is ignored until the next.
+
+Clock, Start, Continue and Stop received on either input also go out of
+MIDI out, whether or not the arp follows them, so gear downstream follows the
+same clock and transport; a release sends a Stop there too. They wait in a
+queue of seven, which keeps the newest when full, and are sent ahead of the
+keyboard's own queued messages, between two bytes of one if need be, which
+MIDI allows: a lone clock leaves at most one byte (0.32 ms) behind whatever
+is being sent. Other system messages are not passed on. A byte the factory
+drops because its receive ring is nearly full is not passed on either. A
+receive error on the DIN input makes the factory reset the USART, which cuts
+the byte being sent; the queues carry on from the next interrupt.
+
+Swing and knob 2's spacing randomness change the length of the internal
+timer's steps, so they shape the internal tempo only. Steps on MIDI clock
+or on the clock jack are not swung.
 
 ## What changed
 
@@ -255,6 +288,14 @@ pool. It no longer executes the bytes at 0x800021e8 as loads/stores.
 | Remap without the per-scan chain | 0x8001c0e0 |
 | Trigger rise, on the 1 kHz flush | 0x8001c100 |
 | Deadline, sized from the accepted edge | 0x8001bd40 |
+| MIDI clock and Start/Continue stamps | 0x80024344 / 0x8002435c |
+| MIDI clock release, behind the 1 kHz arm's tests at 0x80004f66 | 0x80024374 |
+| MIDI clock's step gate, the sequencer counted (factory 0x800089ee) | in place |
+| MIDI thru: queue in, on the parser's words 0x80009c9c and 0x800074f4 | 0x800243d0 |
+| MIDI thru: the queue's masked store | 0x800243fc |
+| MIDI thru: send first, behind the MIDI-out sender's dispatch at 0x80009b50 | 0x80024454 |
+| MIDI thru: queue emptied at boot, on persist_boot's word 0x8001d5f8 | 0x800244d0 |
+| MIDI thru: TX empty back on after a receive error, on word 0x80009ca0 | 0x800244e0 |
 
 The page at 0x8001c000–0x8001c1ff, once proposed and left empty, is now spent:
 the remap and the fast trigger sit in it, as the table above records, and the
@@ -280,6 +321,8 @@ unfinished edits do not write.
 | 0x625e | Gate-off threshold set by the last pulse that fired a step: its countdown start less half the divided step |
 | 0x6260–0x62df | Timestamp FIFO |
 | 0x62f6 | Millisecond count at the last accepted edge |
+| 0x6d46 | Millisecond count at the last MIDI clock, Start or Continue |
+| 0x6d48..0x6d51 | MIDI thru queue: head, tail and eight realtime bytes for MIDI out |
 
 With `[diagnostics].clock_latency`, `0x6032` and `0x6034` published pair —
 max edge-to-claim / max edge-to-gate with a clock present, min / max

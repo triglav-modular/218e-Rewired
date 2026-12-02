@@ -66,17 +66,22 @@ def test_pitch_table(cfg: dict) -> None:
     check("generated curve stays in the 12-bit DAC", 0 <= table[0] and table[-1] <= 4095)
     check("length matches the firmware's reach", len(table) == B.PITCH_TABLE_ENTRIES)
 
-    # A 208c build lays the same curve out three entries later: the bottom
-    # key, which the firmware reads at entry 3, gets the 0 V pitch, and the
-    # entries under it sit at 0 V.  Nothing else about the curve changes.
+    # A 208c build lays the offset build's curve out three entries later:
+    # the bottom key, which the firmware reads at entry 3, gets the 0 V
+    # pitch, and the entries under it sit at 0 V.  Nothing else about the
+    # curve changes.  Both layouts are named here, whichever one the
+    # shipped config picks.
+    o_cfg = json.loads(json.dumps(cfg))
+    o_cfg["pitch"]["bottom_key_semitone"] = 3
+    offset_table = B.pitch_table(o_cfg, offsets)
     c_cfg = json.loads(json.dumps(cfg))
     c_cfg["pitch"]["bottom_key_semitone"] = 0
     shifted = B.pitch_table(c_cfg, offsets)
     check("208c table keeps the firmware's length", len(shifted) == B.PITCH_TABLE_ENTRIES)
     check("208c table puts the 0 V pitch at the bottom key",
-          shifted[:3] == [0, 0, 0] and shifted[3:] == table[:-3])
+          shifted[:3] == [0, 0, 0] and shifted[3:] == offset_table[:-3])
     check("the offset build's table is untouched",
-          B.pitch_table(cfg, offsets) == table)
+          B.pitch_table(o_cfg, offsets) == offset_table)
     c_cfg["pitch"]["bottom_key_semitone"] = 1
     raises("only the two layouts are accepted",
            lambda: B.pitch_table(c_cfg, offsets), "must be 3 or 0")
@@ -110,8 +115,8 @@ def test_pitch_table(cfg: dict) -> None:
           sorted(got) == list(range(80)) and got[79] == 2 * got[78] - got[77]
           and all(abs(got[s] - want[s]) < 1e-9 for s in range(80)),
           str(got.get("refused", got.get(79))))
-    check("and builds the shipped table's curve",
-          "refused" not in got and B.pitch_table(cfg, got) == B.pitch_table(cfg, want))
+    check("and builds the shipped table's curve, with the offset, whose table reaches E6",
+          "refused" not in got and B.pitch_table(o_cfg, got) == B.pitch_table(o_cfg, want))
     old = read_or_refusal(REPO / "calibration" / "218e-pitch-calibration-2026-09-13.csv")
     check("the tracked 79-row table of 2026-09-13 reads whole, E6 added the same way",
           sorted(old) == list(range(80)) and old[79] == 2 * old[78] - old[77],
@@ -1900,8 +1905,10 @@ def test_option_messages() -> None:
            lambda: _options.check({"pitch_offset": "208c"}), "pitch_offset must be true or false")
     check("pitch_offset = false puts the bottom key on the 0 V pitch",
           _options.expand({"pitch_offset": False})["pitch"]["bottom_key_semitone"] == 0)
-    check("leaving pitch_offset out keeps the three semitones",
-          _options.expand({})["pitch"]["bottom_key_semitone"] == 3)
+    check("pitch_offset = true puts the bottom key three semitones up",
+          _options.expand({"pitch_offset": True})["pitch"]["bottom_key_semitone"] == 3)
+    check("leaving pitch_offset out puts the bottom key on the 0 V pitch",
+          _options.expand({})["pitch"]["bottom_key_semitone"] == 0)
     raises("quantize_presets takes only true or false",
            lambda: _options.check({"quantize_presets": "yes"}), "quantize_presets must be true or false")
     check("quantize_presets = true asks for the quantiser",

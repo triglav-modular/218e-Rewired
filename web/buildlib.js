@@ -84,7 +84,7 @@ var BUILDLIB = (function () {
         // from A - keep the 0 V pitch at entry 0 and the bottom C three above
         // it; the 208c starts from C, and its table is laid out three entries
         // later so the bottom key reads the 0 V pitch.
-        cfg.pitch.bottom_key_semitone = want('pitch_offset', true) ? 3 : 0;
+        cfg.pitch.bottom_key_semitone = want('pitch_offset', false) ? 3 : 0;
 
         // Same rule as tools/options.py: the offset the add-to-pitch middle
         // position adds snaps to the selected tuning's intervals; the preset

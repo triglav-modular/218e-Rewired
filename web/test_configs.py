@@ -237,19 +237,24 @@ CONFIGS = [
                           {"pitch_correction": calibration_rows()}),
     # A table that stops at D#6: both builders add E6 the same way, so the
     # shipped table without its 80th row builds the shipped table's image
-    # (SAME_IMAGE below), and a 79-row table of its own builds one image in both.
-    ("pitch_correction_79", [(r"^pitch_correction = false", f'pitch_correction = "{STOPPED}"')],
-                            {"pitch_correction": page_calibration_rows(STOPPED)}),
-    ("pitch_correction_0913", [(r"^pitch_correction = false", f'pitch_correction = "{CAL79}"')],
-                              {"pitch_correction": page_calibration_rows(CAL79)}),
-    # The 208c layout: the pitch table alone moves, so both builders have to
-    # lay it out three entries later and zero what is under it - with the
-    # flat ramp and with a measured table, whose top three rows drop off.
-    ("no_offset",         [(r"^pitch_offset = true", "pitch_offset = false")],
-                          {"pitch_offset": False}),
-    ("no_offset_corrected", [(r"^pitch_offset = true", "pitch_offset = false"),
-                             (r"^pitch_correction = false", f'pitch_correction = "{CAL}"')],
-                            {"pitch_offset": False, "pitch_correction": calibration_rows()}),
+    # (SAME_IMAGE below), and a 79-row table of its own builds one image in
+    # both.  With the offset, the one layout whose image reaches the top
+    # rows, E6 among them.
+    ("pitch_correction_79", [(r"^pitch_correction = false", f'pitch_correction = "{STOPPED}"'),
+                             (r"^pitch_offset = false", "pitch_offset = true")],
+                            {"pitch_offset": True, "pitch_correction": page_calibration_rows(STOPPED)}),
+    ("pitch_correction_0913", [(r"^pitch_correction = false", f'pitch_correction = "{CAL79}"'),
+                               (r"^pitch_offset = false", "pitch_offset = true")],
+                              {"pitch_offset": True, "pitch_correction": page_calibration_rows(CAL79)}),
+    # The three-semitone offset: the pitch table alone moves, so both
+    # builders have to lay it out three entries earlier than the default
+    # does - with the flat ramp and with a measured table, whose top three
+    # rows the default leaves out.
+    ("offset",            [(r"^pitch_offset = false", "pitch_offset = true")],
+                          {"pitch_offset": True}),
+    ("offset_corrected",  [(r"^pitch_offset = false", "pitch_offset = true"),
+                           (r"^pitch_correction = false", f'pitch_correction = "{CAL}"')],
+                          {"pitch_offset": True, "pitch_correction": calibration_rows()}),
     # The preset quantiser and the jack are option cells: every cave is in
     # every image and the record's cell picks the path, so the value worth
     # comparing is the one the defaults do not build.  A row that set the
@@ -384,7 +389,7 @@ CONFIGS = [
 # row's image, and the two builders agreeing about it compares nothing new.
 # These rows spell another row's configuration a second way on purpose, and
 # have to build that row's image exactly.
-SAME_IMAGE = {"slot_without_map": "tunings_one", "pitch_correction_79": "pitch_correction"}
+SAME_IMAGE = {"slot_without_map": "tunings_one", "pitch_correction_79": "offset_corrected"}
 
 
 # Configurations BOTH builders must refuse, and the reason each must give.

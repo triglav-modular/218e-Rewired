@@ -43,35 +43,40 @@ import profiles  # noqa: E402
 
 # The configurations, as option values over config/218e.toml.  default is
 # the shipped one: knob 1 order, knob 2 spacing, knob 3 octaves, knob 4
-# vibrato, the quantiser on, every option on, the jack transposing, the
-# factory temperament.
+# vibrato, the quantiser on, every other option on but the pitch offset,
+# the jack transposing, the factory temperament.
 TRN = {"knob1": '"orders"', "knob4": '"trn"'}
+# The image's own default puts the bottom key on the 208's 0 V pitch.  Every
+# other configuration here keeps the three-semitone pitch offset the checks
+# were written against, and "offset" is that offset alone.
+OFFSET = {"pitch_offset": True}
 PROFILES: dict[str, dict] = {
     "default": {},
     # Knob 2 on quantized randomness beside six orders and trn.
-    "roles": {**TRN, "knob2": '"quantized"', "quantize_presets": False},
+    "roles": {**OFFSET, **TRN, "knob2": '"quantized"', "quantize_presets": False},
     # An installed 12-TET slot and a measured correction, so the remap is
     # not a straight line and key-exact DAC values mean something.
-    "tuned": {**TRN, "alternate_tunings": '["tunings/12TET.scl"]',
+    "tuned": {**OFFSET, **TRN, "alternate_tunings": '["tunings/12TET.scl"]',
               "pitch_correction": '"calibration/218e-pitch-calibration.csv"'},
     # The factory arp: no latch, sequencer or divider, the pressure path
     # and its portamento off, the jack on portamento.
-    "lean": {**TRN, "quantize_presets": False, "latching_arp": False, "sequencer": False,
+    "lean": {**OFFSET, **TRN, "quantize_presets": False, "latching_arp": False, "sequencer": False,
              "clock_divide": False, "pressure_fix": False, "pressure_portamento": False,
              "portamento_in": '"portamento"'},
     # The jack transposer over an unequal scale: the one configuration
     # where a shift by degrees is not a shift by a constant.
-    "jack": {**TRN, "alternate_tunings": '["tunings/5-Limit JI with Septimal 7th.scl"]'},
-    "swing": {**TRN, "knob2": '"swing"', "quantize_presets": False},
+    "jack": {**OFFSET, **TRN, "alternate_tunings": '["tunings/5-Limit JI with Septimal 7th.scl"]'},
+    "swing": {**OFFSET, **TRN, "knob2": '"swing"', "quantize_presets": False},
     # Three patterns of different lengths, so a gate that wrapped at the
     # mask's width instead of the pattern's own would show.
-    "patterns": {**TRN, "knob2": '"patterns"', "quantize_presets": False,
+    "patterns": {**OFFSET, **TRN, "knob2": '"patterns"', "quantize_presets": False,
                  "arp_patterns": '["x...x...x...x...", "x.x.x.x.", ["xx..", 4]]'},
     # A map whose period is not twelve keys: 24 quarter tones to the octave,
     # one per key (audit 038711a, F13).
-    "kbm": {"alternate_tunings": '[["tunings/24TET.scl", "tunings/24TET-full.kbm"]]'},
-    # The 208c's pitch curve: the bottom key on the 0 V pitch.
-    "offset-off": {"pitch_offset": False},
+    "kbm": {**OFFSET, "alternate_tunings": '[["tunings/24TET.scl", "tunings/24TET-full.kbm"]]'},
+    # The 208, 208r and 208p's pitch curve: the bottom C three semitones
+    # above the 0 V pitch.
+    "offset": {**OFFSET},
 }
 
 # Which configurations each check runs under, argued in docs/BUILD.md, "One
@@ -80,81 +85,81 @@ PROFILES: dict[str, dict] = {
 # configurations set.  A configuration is left out of a row when it and one
 # kept in the row boot machines that differ only in bytes the check never
 # read under either - the run would be the same run - or when the check
-# skips itself under it.  kbm and offset-off are in every row they change
+# skips itself under it.  kbm and default are in every row they change
 # and pass, except where a check assumes twelve keys to the period or a
 # pitch offset (docs/BUILD.md lists those).
 CHECKS: dict[str, tuple[str, ...]] = {
-    "midiPeriod": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "presetOwnership": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm'),
-    "quickTapGate": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "bendUnderTheBottomKey": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm'),
-    "presetQuantize": ('default', 'roles', 'tuned', 'lean', 'jack', 'offset-off'),
-    "presetSequencer": ('default', 'tuned', 'jack', 'kbm', 'offset-off'),
+    "midiPeriod": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "presetOwnership": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm'),
+    "quickTapGate": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "bendUnderTheBottomKey": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm'),
+    "presetQuantize": ('offset', 'roles', 'tuned', 'lean', 'jack', 'default'),
+    "presetSequencer": ('offset', 'tuned', 'jack', 'kbm', 'default'),
     "transposeOutput": ('roles', 'tuned', 'lean', 'jack'),
     "knob4Zones": ('roles', 'tuned', 'lean', 'jack'),
     "noteOrders": ('roles', 'tuned', 'lean', 'jack', 'swing'),
     "releasedOrders": ('roles', 'tuned', 'lean', 'jack', 'swing'),
     "latchedOrders": ('roles', 'tuned', 'lean', 'jack', 'swing'),
-    "latchExitHold": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "latchTransposeState": ('default', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "latchStackMidi": ('default', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "latchHoldMidi": ('default', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "latchAfterMidi": ('default', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "latchPresetMidi": ('default', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "velocityFloor": ('default', 'roles', 'lean', 'kbm'),
-    "keyOverTakeMidi": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "midiOneSum": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm'),
-    "midiClampPaths": ('default', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
+    "latchExitHold": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "latchTransposeState": ('offset', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "latchStackMidi": ('offset', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "latchHoldMidi": ('offset', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "latchAfterMidi": ('offset', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "latchPresetMidi": ('offset', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "velocityFloor": ('offset', 'roles', 'lean', 'kbm'),
+    "keyOverTakeMidi": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "midiOneSum": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm'),
+    "midiClampPaths": ('offset', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'default'),
     "jackTransposer": ('jack',),
-    "stripCarry": ('default', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "latchRecording": ('default', 'kbm', 'offset-off'),
-    "recordedOctaves": ('default', 'kbm', 'offset-off'),
-    "capacityAudition": ('default', 'kbm', 'offset-off'),
-    "pressureOwnership": ('default', 'kbm', 'offset-off'),
-    "staleAnchor": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "previewBoundaries": ('default',),
+    "stripCarry": ('offset', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "latchRecording": ('offset', 'kbm', 'default'),
+    "recordedOctaves": ('offset', 'kbm', 'default'),
+    "capacityAudition": ('offset', 'kbm', 'default'),
+    "pressureOwnership": ('offset', 'kbm', 'default'),
+    "staleAnchor": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "previewBoundaries": ('offset',),
     "recordedBounds": ('roles', 'tuned', 'jack'),
-    "playbackPressure": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "heldPresetEdit": ('default', 'roles', 'tuned', 'jack', 'kbm'),
+    "playbackPressure": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "heldPresetEdit": ('offset', 'roles', 'tuned', 'jack', 'kbm'),
     "retainedStartup": ('lean',),
     "quantizedRhythm": ('roles',),
     "swingRhythm": ('swing',),
     "patternGate": ('patterns',),
-    "periodCell": ('default', 'offset-off'),
-    "residue": ('default', 'kbm', 'offset-off'),
-    "calibrationCommand": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "calibrationPitch": ('default', 'roles', 'tuned', 'lean', 'jack', 'offset-off'),
-    "calibrationSilence": ('default', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "calibrationExits": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "calibrationLiveEdit": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "exactPitch": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "tunedNotes": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "midiNoteOffs": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "blendSign": ('default', 'roles', 'lean'),
-    "latchedUnderThePeriod": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "anchoredBottomKey": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "glideUnderZero": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "reloadedRotation": ('default', 'roles', 'tuned', 'lean', 'jack', 'offset-off'),
-    "gainPairOff": ('default', 'roles', 'lean'),
-    "randomOctaveFloor": ('default', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "blendClampOnce": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "blendCarriedOffset": ('default', 'roles'),
-    "rebaseSentinel": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "midiUnderTheFloor": ('default', 'roles', 'tuned', 'jack', 'offset-off'),
-    "auditionPin": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "presetDegreesRounded": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm'),
-    "glideCeiling": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "padFlipLands": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "floorAnchorHandover": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "transposedFloorAnchor": ('default', 'roles', 'tuned', 'jack', 'kbm', 'offset-off'),
-    "padOctaveMode": ('default', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'offset-off'),
-    "midiPressure": ('default', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "seqChordDip": ('default', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "latchStateDip": ('default', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "seqHoldDip": ('default', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "presetEditDip": ('default', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "latchSaveDip": ('default', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
-    "seqBareUnderPad4": ('default', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'offset-off'),
+    "periodCell": ('offset', 'default'),
+    "residue": ('offset', 'kbm', 'default'),
+    "calibrationCommand": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "calibrationPitch": ('offset', 'roles', 'tuned', 'lean', 'jack', 'default'),
+    "calibrationSilence": ('offset', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "calibrationExits": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "calibrationLiveEdit": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "exactPitch": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "tunedNotes": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "midiNoteOffs": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "blendSign": ('offset', 'roles', 'lean'),
+    "latchedUnderThePeriod": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "anchoredBottomKey": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "glideUnderZero": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "reloadedRotation": ('offset', 'roles', 'tuned', 'lean', 'jack', 'default'),
+    "gainPairOff": ('offset', 'roles', 'lean'),
+    "randomOctaveFloor": ('offset', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "blendClampOnce": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "blendCarriedOffset": ('offset', 'roles'),
+    "rebaseSentinel": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "midiUnderTheFloor": ('offset', 'roles', 'tuned', 'jack', 'default'),
+    "auditionPin": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "presetDegreesRounded": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm'),
+    "glideCeiling": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "padFlipLands": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "floorAnchorHandover": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "transposedFloorAnchor": ('offset', 'roles', 'tuned', 'jack', 'kbm', 'default'),
+    "padOctaveMode": ('offset', 'roles', 'tuned', 'lean', 'jack', 'kbm', 'default'),
+    "midiPressure": ('offset', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "seqChordDip": ('offset', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "latchStateDip": ('offset', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "seqHoldDip": ('offset', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "presetEditDip": ('offset', 'roles', 'tuned', 'lean', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "latchSaveDip": ('offset', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'default'),
+    "seqBareUnderPad4": ('offset', 'roles', 'tuned', 'jack', 'swing', 'patterns', 'kbm', 'default'),
     "knob4TrnDip": ('roles', 'tuned', 'lean', 'jack', 'swing', 'patterns'),
 }
 

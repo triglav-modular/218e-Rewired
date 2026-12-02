@@ -1394,7 +1394,7 @@ function signature(w, out) {
     // holds what the keyboard does, at the volts per octave it was set to,
     // and nothing went to the keyboard.
     w = modeWorld({ listening: 2, vpo: 1.0 });
-    startFrom(w, B.pitchTable(B.expand({ volts_per_octave: 1.2 }), B.expand({})._calibration));
+    startFrom(w, B.pitchTable(B.expand({ volts_per_octave: 1.2, pitch_offset: true }), B.expand({})._calibration));
     w.silent = true;
     var pf = await pageRun(w, { pageVpo: 1.0, read: false });
     ok('a run that stops before its first note leaves the read loaded and the page’s volts per octave',
@@ -1421,7 +1421,7 @@ function signature(w, out) {
         var wwhat = 'a 208 at ' + wc.trim.toFixed(1) + ' V/oct, the page and the keyboard’s table at ' +
             wc.scale.toFixed(1) + (wc.channel === null ? ', on Auto' : '');
         w = modeWorld({ listening: 2, vpo: wc.trim, slope: 0, wobble: 0 });
-        var scfg = B.expand({ volts_per_octave: wc.scale });
+        var scfg = B.expand({ volts_per_octave: wc.scale, pitch_offset: true });
         var scaled = B.pitchTable(scfg, scfg._calibration);
         startFrom(w, scaled);
         var pw = await pageRun(w, { pageVpo: wc.scale, channel: wc.channel, read: true });
@@ -1646,7 +1646,7 @@ function signature(w, out) {
     // it never runs backwards, not even between two writes.  Every entry the
     // run reaches is tuned, and the entries above the run are not its to
     // move.
-    var squeezed = B.pitchTable(B.expand({}), B.expand({})._calibration);
+    var squeezed = B.pitchTable(B.expand({ pitch_offset: true }), B.expand({})._calibration);
     squeezed[30] = squeezed[29] + 3; squeezed[31] = squeezed[29] + 6; squeezed[32] = squeezed[29] + 9;
     w = modeWorld({ listening: 2, table: squeezed });
     out = await modeSweep(w, { low: 26, high: 34 });
@@ -1679,7 +1679,7 @@ function signature(w, out) {
     for (var os = 0; os < 80; os++) ownerRows.push({ semitone: os, cents: ownerCsv.rows[os] });
     var OWNER_VPO = [1.0, 1.2];
     for (var ov = 0; ov < OWNER_VPO.length; ov++) {
-        var ownerTable = B.pitchTable(B.expand({ volts_per_octave: OWNER_VPO[ov] }), ownerRows);
+        var ownerTable = B.pitchTable(B.expand({ volts_per_octave: OWNER_VPO[ov], pitch_offset: true }), ownerRows);
         w = modeWorld({ listening: 2, vpo: OWNER_VPO[ov], profile: ownerTable });
         var rise = 0, riseAt = null;
         for (var oe = 0; oe < 80; oe++) {
@@ -2190,7 +2190,7 @@ function signature(w, out) {
     // as well, NRPN 0x00cf, which the keyboard does not have.
     seed = 2026;
     w = modeWorld({ listening: 2, vpo: 1.0 });
-    var kcfg79 = B.expand({ volts_per_octave: 1.2 });
+    var kcfg79 = B.expand({ volts_per_octave: 1.2, pitch_offset: true });
     var held79 = B.extendPitchTable(B.pitchTable(kcfg79, kcfg79._calibration).slice(0, 79).concat([0]));
     startFrom(w, held79);
     var P10 = pageOpen(w, { pageVpo: 1.0, channel: 2, read: true, pitchEntries: 79, version: '3.1.0' });
@@ -2200,7 +2200,7 @@ function signature(w, out) {
        !w.pairs.some(function (p) { return p[0] === 0x80 + 79; }),
        at10.err ? at10.err.message.slice(0, 100) : writesBeforeFirstNote(w) + ' written before the first note, ' +
        JSON.stringify(w.pairs.filter(function (p) { return p[0] === 0x80 + 79; })) + ' to entry 79');
-    var flat10 = B.pitchTable(B.expand({ volts_per_octave: 1.0 }), B.expand({})._calibration);
+    var flat10 = B.pitchTable(B.expand({ volts_per_octave: 1.0, pitch_offset: true }), B.expand({})._calibration);
     ok('  and the saved log says it started from the flat table\u2019s first 79 entries',
        log10.runs.length === 1 && !log10.runs[0].held && log10.runs[0].vpo === 1.0 &&
        same(log10.runs[0].table, flat10.slice(0, 79)),
