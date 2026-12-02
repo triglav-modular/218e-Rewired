@@ -7,6 +7,8 @@
 // Run via tools/test_persistence.py; see docs/PLAN-SETTINGS.md.
 //@category Buchla218.Tests
 import java.nio.file.*;
+import ghidra.app.emulator.MemoryAccessFilter;
+import ghidra.program.model.address.AddressSpace;
 import java.util.*;
 import java.util.zip.CRC32;
 
@@ -127,9 +129,16 @@ public class SettingsRegression extends PersistenceRegression {
     // USART's registers, the factory's write to it, midi_thru_in, _out and
     // _boot.  With thruProbe the write is recorded and answers "sent".
     static final long THRU=0x6d48, UART_ISR=0x80009b34L, UART_ISR_END=0x80009c7aL, SENDER_STATE=0x2f74;
-    static final long USART=0xffff1c00L, USART_WRITE=0x80012924L, MTI=0x800243c4L, MTO=0x80024408L, MTB=0x8002447cL;
-    boolean thruProbe;
+    static final long USART=0xffff1c00L, USART_WRITE=0x80012924L, USART_READ=0x80012968L, USART_INIT=0x8000b438L;
+    static final long MTI=0x800243d0L, MTP=0x800243fcL, MTP_STORE=MTP+0x36, MTO=0x80024454L, MTB=0x800244d0L, MTR=0x800244e0L, MTR_IER=MTR+0x10;
+    // With thruProbe the USART's write is recorded and answers "sent"; with
+    // rxError its read answers a receive error (7, an overrun), and the initialiser the
+    // handler then calls is recorded; the queue's store records the
+    // interrupt mask it runs under.  7 is the read's answer for an overrun;
+    // the handler takes the same path for a framing (6) or parity (8) error.
+    boolean thruProbe, rxError;
     final List<Integer> wire=new ArrayList<>();
+    final List<String> uartEvents=new ArrayList<>(), maskAtPut=new ArrayList<>();
     long wdtFirst=-1, wdtSecond=-1, keyAtArm=-1, keyAtSpin=-1; int restarts;
     // With usbProbe the four USB routines above are recorded rather than
     // run, in the order the task reaches them; the receive hands over the
@@ -196,6 +205,10 @@ public class SettingsRegression extends PersistenceRegression {
             if(p==USB_BYTE) { usbCalls.add("byte "+Long.toHexString(reg("R12")&255)); ret(); return; }
         }
         if(thruProbe&&p==USART_WRITE) { wire.add((int)(reg("R11")&0xff)); e.writeRegister("R12",0); ret(); return; }
+        if(thruProbe&&p==MTP_STORE) maskAtPut.add((reg("SR")&0x10000)!=0?"masked":"open");
+        if(thruProbe&&rxError&&p==USART_READ) { e.writeRegister("R12",7); ret(); return; }
+        if(thruProbe&&rxError&&p==USART_INIT) { uartEvents.add("init"); ret(); return; }
+        if(thruProbe&&p==0x8001c300L) { uartEvents.add("clock init"); ret(); return; }
         if(midiProbe) {
             if(p==MCR+0x0c||p==MCR+0x1e) maskAtRead.add(((reg("SR")&0x10000)!=0?"masked":"open"));
             if(p==EVENT_POST&&realClock) { midiEvents.add((int)r(reg("R12"),4)); ret(); return; }
@@ -1612,7 +1625,8 @@ public class SettingsRegression extends PersistenceRegression {
             &&r(0x8000f14cL,4)==MIDI_CLOCK&&r(0x8000f150L,4)==MIDI_START&&r(0x8000f154L,4)==MIDI_STOP
             &&r(MCS+0x14,4)==MIDI_CLOCK&&r(MSS+0x14,4)==MIDI_START);
         check("the 1 kHz arm calls midi_clock_release, and the cave names the state and the factory's Stop",
-            r(ARM17,4)==0xf01f0003L&&r(ARM17+0xa,4)==MCR&&r(MCR+0x48,4)==S&&r(MCR+0x4c,4)==MIDI_STOP);
+            r(ARM17,4)==0xf01f0003L&&r(ARM17+0xa,4)==MCR&&r(MCR+0x50,4)==S&&r(MCR+0x54,4)==MIDI_STOP&&r(MCR+0x58,4)==MTP);
+        check("the factory's MIDI-clock step gate asks seq_clock_enabled",r(0x800089eeL,4)==0xf01f5314L);
         check("event 17 reaches the arm: its table entry names the DAC flush wrapper, which goes on to 0x80004f66",
             r(0x8001485cL,4)==0x8001a600L&&r(0x8001a694L,4)==ARM17);
         midiProbe=true;
@@ -1624,7 +1638,7 @@ public class SettingsRegression extends PersistenceRegression {
             String[] names={"Start","Continue"};
             for(int i=0;i<2;i++) {
                 String m=names[i]+": ";
-                w(RATE_EXT,1,0); w(MIDI_RUN,1,0); w(MIDI_STAMP,2,0); w(MS1,2,1000);
+                w(RATE_EXT,1,0); w(MIDI_RUN,1,0); w(MIDI_STAMP,2,0); w(MS1,2,1000); w(THRU,2,0);
                 midiCalls.clear(); internalTicks=0;
                 midiByte(starts[i]);
                 check(m+"it sets the byte and stamps the count",r(MIDI_RUN,1)==1&&r(MIDI_STAMP,2)==1000);
@@ -1637,15 +1651,28 @@ public class SettingsRegression extends PersistenceRegression {
                 long steps=midiEvents.stream().filter(x->x==9).count();
                 check(m+"while following, two beats of received clock reach the factory's divider and post arp steps (event 9): "+midiEvents,
                     steps>=1&&r(MIDI_STAMP,2)==2000);
+                // With the arp switch off, a playing sequence still steps on
+                // the clock; with neither, nothing does.
+                w(S+0x340,1,0); w(S+0x341,1,0); w(0x6158,1,2); midiEvents.clear(); realClock=true;
+                for(int c=0;c<48;c++) midiByte(0xf8);
+                realClock=false;
+                check(m+"with the arp switch off and a sequence playing, the clock posts steps: "+midiEvents,midiEvents.contains(9));
+                w(0x6158,1,0); midiEvents.clear(); realClock=true;
+                for(int c=0;c<48;c++) midiByte(0xf8);
+                realClock=false;
+                check(m+"with the switch off and nothing playing, it posts none: "+midiEvents,!midiEvents.contains(9));
+                w(S+0x340,1,1);
                 w(MS1,2,3000); midiByte(0xf8);
                 check(m+"a clock stamps the count and reaches the factory's clock with the parser's return: "+midiCalls,
                     r(MIDI_STAMP,2)==3000&&midiCalls.equals(Arrays.asList("clock back to the parser")));
                 midiCalls.clear();
                 arm17(3000+2600);
-                check(m+"2600 ms after the last clock, still following",r(MIDI_RUN,1)==1&&internalTicks==0&&midiCalls.isEmpty());
+                check(m+"2600 ms after the last clock, still following, and nothing queued for MIDI out",r(MIDI_RUN,1)==1&&internalTicks==0&&midiCalls.isEmpty()&&thruWaiting()==0);
                 w(S+0x308,2,0x2c0); for(int k=1;k<=12;k++) w(MIDI_DIV+k,1,0x55);
-                maskAtRead.clear();
+                maskAtRead.clear(); w(THRU,2,0);
                 arm17(3000+2601);
+                check(m+"the release also queues a Stop for MIDI out, for gear following through the thru",
+                    thruWaiting()==1&&r(THRU+2,1)==0xfc);
                 boolean divReset=r(MIDI_DIV+1,1)==0x0b; for(int k=2;k<=12;k++) divReset&=r(MIDI_DIV+k,1)==0;
                 check(m+"2601 ms after it, the factory's Stop runs once with interrupts masked, the byte clears and the internal tick runs in the same millisecond: "+midiCalls+" ticks="+internalTicks,
                     r(MIDI_RUN,1)==0&&midiCalls.equals(Arrays.asList("stop, interrupts masked"))&&internalTicks==1);
@@ -1703,16 +1730,31 @@ public class SettingsRegression extends PersistenceRegression {
     void thruByte(long word,int b) throws Exception { e.writeRegister("R12",b); call(r(word,4)); }
     void txEmpty() throws Exception { w(USART+0x14,4,0x202); call(UART_ISR,UART_ISR_END); }
     int thruWaiting() { return (int)((r(THRU,1)-r(THRU+1,1))&7); }
+    // Every write to the USART's IER and IDR, in order, while thruProbe: the
+    // register's own value is what the last write left, which cannot tell
+    // "enabled, then 1 written" from "1 written".
+    void logUartWrites() {
+        final AddressSpace memory=e.getProgram().getAddressFactory().getDefaultAddressSpace();
+        e.getEmulator().addMemoryAccessFilter(new MemoryAccessFilter() {
+            @Override protected void processRead(AddressSpace space,long offset,int size,byte[] values) {}
+            @Override protected void processWrite(AddressSpace space,long offset,int size,byte[] values) {
+                if(!thruProbe||space!=memory||size!=4||(offset!=USART+0x8&&offset!=USART+0xc)) return;
+                long v=0; for(byte b:values) v=(v<<8)|(b&255);
+                uartEvents.add((offset==USART+0x8?"IER ":"IDR ")+Long.toHexString(v));
+            }
+        });
+    }
     void midiThru() throws Exception {
-        fresh();
+        fresh(); logUartWrites();
         check("the parser's two words go through midi_thru_in, which goes on to the parser; the sender's dispatch calls midi_thru_out; persist_boot's call into the clock's initialiser goes through midi_thru_boot",
-            r(0x80009c9cL,4)==MTI&&r(0x800074f4L,4)==MTI&&r(MTI+0x40,4)==MIDI_PARSER
+            r(0x80009c9cL,4)==MTI&&r(0x800074f4L,4)==MTI&&r(MTI+0x24,4)==MIDI_PARSER&&r(MTI+0x28,4)==MTP
+            &&r(0x80009ca0L,4)==MTR&&r(MTR+0x18,4)==USART_INIT
             &&r(0x80009b50L,4)==0xf01f0002L&&r(0x80009b58L,4)==MTO
             &&r(0x8001d5f8L,4)==MTB&&r(MTB+0xc,4)==0x8001c300L);
+        thruProbe=true; uartEvents.clear();
         w(THRU,2,0x0503); call(MTB);
-        check("midi_thru_boot empties a queue SRAM kept, and the clock's initialiser still runs: "+Long.toHexString(r(THRU,2)),
-            r(THRU,2)==0);
-        thruProbe=true;
+        check("midi_thru_boot empties a queue SRAM kept, and goes on into the clock's initialiser: "+Long.toHexString(r(THRU,2))+" "+uartEvents,
+            r(THRU,2)==0&&uartEvents.equals(Arrays.asList("clock init")));
         try {
             for(long word:new long[]{0x80009c9cL,0x800074f4L}) {
                 String m=(word==0x80009c9cL?"the UART's":"the USB task's")+" byte: ";
@@ -1728,14 +1770,52 @@ public class SettingsRegression extends PersistenceRegression {
                 check(m+"(Start alone leaves it set)",r(MIDI_RUN,1)==1);
                 thruByte(word,0xfc);
             }
-            // The queue holds seven: an eighth would make it look empty.
+            // The queue holds seven, and a full one drops its oldest: a Stop
+            // behind a burst of clocks is kept.
             w(THRU,2,0);
-            for(int i=0;i<9;i++) thruByte(0x80009c9cL,0xf8);
-            check("a full queue holds seven and drops the rest: "+thruWaiting(),thruWaiting()==7);
+            for(int i=0;i<7;i++) thruByte(0x80009c9cL,0xf8);
+            check("seven clocks fill the queue",thruWaiting()==7);
+            thruByte(0x80009c9cL,0xfc);
+            check("a Stop arriving at the full queue is kept and the oldest clock goes: "+thruWaiting(),thruWaiting()==7);
             w(SENDER_STATE,4,0); w(RING+0x60,4,r(RING+0x64,4)); wire.clear();
             for(int i=0;i<8;i++) txEmpty();
-            check("seven TX-empty interrupts send the seven clocks, and the eighth finds both queues empty: "+wire,
-                wire.equals(Arrays.asList(0xf8,0xf8,0xf8,0xf8,0xf8,0xf8,0xf8))&&thruWaiting()==0);
+            check("seven TX-empty interrupts send six clocks and the Stop, and the eighth finds both queues empty: "+wire,
+                wire.equals(Arrays.asList(0xf8,0xf8,0xf8,0xf8,0xf8,0xf8,0xfc))&&thruWaiting()==0);
+            // Head and tail out of range (SRAM before any boot clear) index
+            // inside the queue, through 7.
+            for(int k=0;k<8;k++) w(THRU+2+k,1,0);
+            w(0x6e47,1,0);
+            w(THRU,2,0xfdf9); thruByte(0x80009c9cL,0xf8);
+            check("a head and tail out of range are read through 7: the byte lands in slot 5 of the queue and nowhere past it",
+                r(THRU+2+5,1)==0xf8&&r(0x6e47,1)==0&&r(0x6d52,1)==0);
+            // The store runs masked whoever calls, open or not.
+            w(THRU,2,0); maskAtPut.clear(); e.writeRegister("SR",0);
+            thruByte(0x800074f4L,0xf8);
+            check("the queue's store runs with interrupts masked though its caller had them open, and the caller's mask comes back: "+maskAtPut,
+                maskAtPut.equals(Arrays.asList("masked"))&&(e.readRegister("SR").longValue()&0x10000)==0);
+            w(THRU,2,0); e.writeRegister("SR",0x10000);
+            thruByte(0x800074f4L,0xf8);
+            check("a caller that had interrupts masked gets them back masked",(e.readRegister("SR").longValue()&0x10000)!=0);
+            e.writeRegister("SR",0);
+            // A tail out of range, the queue full: the oldest goes and seven
+            // still wait.  And the sender reads both indexes through 7.
+            for(int k=0;k<8;k++) w(THRU+2+k,1,0xf8);
+            w(THRU,2,0x050e); thruByte(0x80009c9cL,0xfa);
+            check("a tail out of range is read through 7: the full queue drops its oldest and seven still wait",
+                (int)((r(THRU,1)-r(THRU+1,1))&7)==7&&r(THRU+2+5,1)==0xfa);
+            for(int k=0;k<8;k++) w(THRU+2+k,1,0);
+            w(THRU+2+3,1,0xf8); w(THRU+2+0xb,1,0xaa);
+            w(THRU,2,0x0c0b); w(SENDER_STATE,4,0); w(RING+0x60,4,r(RING+0x64,4)); wire.clear();
+            txEmpty();
+            check("the sender reads head and tail through 7: it sends slot 3, not the byte past the queue: "+wire,
+                wire.equals(Arrays.asList(0xf8)));
+            w(THRU+2+0xb,1,0);
+            // A clock packet through the real USB task.
+            w(THRU,2,0); w(USB_TASK_ON,1,1); w(USB+0x8c,4,0x80); w(STALLED,1,0);
+            usbProbe=true; usbCalls.clear(); usbIn.clear(); maskAtPut.clear();
+            try { usbIn.add(new int[]{0x0f,0xf8,0x00,0x00}); call(USB_GATE,USB_GATE_END); } finally { usbProbe=false; }
+            check("a clock packet through the USB task is queued for MIDI out inside the task's masked section, and still reaches the parser: "+usbCalls+" "+maskAtPut,
+                thruWaiting()==1&&r(THRU+2,1)==0xf8&&maskAtPut.equals(Arrays.asList("masked"))&&usbCalls.contains("byte f8"));
             // A note on the factory's queue, a clock waiting: the clock goes
             // first, and a Stop arriving mid-message goes between its bytes.
             w(THRU,2,0); w(SENDER_STATE,4,0); w(RING+0x60,4,r(RING+0x64,4)); wire.clear();
@@ -1752,6 +1832,16 @@ public class SettingsRegression extends PersistenceRegression {
             txEmpty();
             check("with both queues empty the next interrupt sends nothing and the sender turns the interrupt off: "+wire,
                 wire.size()==5&&(r(USART+0xc,4)&0x200)!=0);
+            // A receive error: the handler re-initialises the USART, which
+            // turns every interrupt off; TX empty comes back on after it, so a
+            // clock waiting goes out on the next interrupt.
+            w(THRU,2,0); thruByte(0x80009c9cL,0xf8); wire.clear(); uartEvents.clear();
+            rxError=true;
+            try { w(USART+0x14,4,0x001); call(UART_ISR,UART_ISR_END); } finally { rxError=false; }
+            check("a receive error re-initialises the USART, then TX empty is turned back on, then the handler's receive: "+uartEvents,
+                uartEvents.equals(Arrays.asList("init","IER 200","IER 1")));
+            txEmpty();
+            check("and with TX empty back on, the waiting clock goes out on the next interrupt: "+wire,wire.equals(Arrays.asList(0xf8)));
         } finally { thruProbe=false; }
         println("PASS MIDI thru: Clock, Start, Continue and Stop from either input go out of MIDI out ahead of queued bytes, other bytes do not; the queue holds seven and empties at boot");
     }

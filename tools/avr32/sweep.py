@@ -282,7 +282,7 @@ def audit_call_pools(image_path) -> list[str]:
 # semitones, the curve its table was measured on.
 # Both assemblers must verify this pin.
 EXPECTED = {
-    "historical_config": "b47de027055c94e6233f590df091773c3756b4ecd2b488fb0213c6aaa882034c",
+    "historical_config": "fa8193853c25227cb946f435aea500b0c8ef81f89f37e817b9f9f1182ef7ea18",
 }
 
 

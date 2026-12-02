@@ -2057,9 +2057,9 @@ def main() -> None:
         "pitch_remap": pitch_table(cfg, read_calibration(calibration)),
     }
     print("  pitch offset: " + (
-        "three semitones - the bottom key sounds three above the 0 V pitch (208, 208r, 208p)"
+        "three semitones - for a 208 tuned to 55 Hz"
         if cfg["pitch"].get("bottom_key_semitone", BOTTOM_KEY_INDEX)
-        else "none - the bottom key sounds the 0 V pitch (208c)"))
+        else "none - for a 208 tuned to 32.7 Hz"))
     print("  preset voltages: " + (
         "quantised to the selected tuning when added to the pitch"
         if cfg.get("presets", {}).get("quantize") else "added to the pitch as they are"))

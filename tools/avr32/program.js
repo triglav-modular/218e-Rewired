@@ -321,14 +321,20 @@ function assembleProgram() {
         // internal-tick test.  See midi_clock_release.
         var mcsEntry = urkEnd, mcsPool = mcsEntry + 0x14, mcsEnd = mcsEntry + 0x18;
         var mssEntry = mcsEnd, mssPool = mssEntry + 0x14, mssEnd = mssEntry + 0x18;
-        var mcrEntry = mssEnd, mcrGate = mcrEntry + 0x34, mcrState = mcrEntry + 0x48, mcrStop = mcrEntry + 0x4c, mcrEnd = mcrEntry + 0x50;
+        var mcrEntry = mssEnd, mcrGate = mcrEntry + 0x3c, mcrState = mcrEntry + 0x50, mcrStop = mcrEntry + 0x54, mcrPut = mcrEntry + 0x58, mcrEnd = mcrEntry + 0x5c;
         // MIDI clock thru (2026-12-02): midi_thru_in queues the realtime
         // bytes both inputs hand the byte parser, midi_thru_out sends them
         // from the MIDI out interrupt ahead of the queued messages, and
         // midi_thru_boot empties the queue at every boot.  See midi_thru_in.
-        var mtiEntry = mcrEnd, mtiQueue = mtiEntry + 0x14, mtiDone = mtiEntry + 0x3c, mtiPool = mtiEntry + 0x40, mtiEnd = mtiEntry + 0x44;
-        var mtoEntry = mtiEnd, mtoSend = mtoEntry + 0x20, mtoState = mtoEntry + 0x34, mtoS0 = mtoEntry + 0x4c, mtoS1 = mtoEntry + 0x50, mtoS2 = mtoEntry + 0x54, mtoRet = mtoEntry + 0x56, mtoPool = mtoEntry + 0x5c, mtoEnd = mtoEntry + 0x74;
+        var mtiEntry = mcrEnd, mtiQueue = mtiEntry + 0x14, mtiDone = mtiEntry + 0x20, mtiPool = mtiEntry + 0x24, mtiEnd = mtiEntry + 0x2c;
+        var mtpEntry = mtiEnd, mtpStore = mtpEntry + 0x30, mtpEnd = mtpEntry + 0x58;
+        var mtoEntry = mtpEnd, mtoSend = mtoEntry + 0x28, mtoState = mtoEntry + 0x3c, mtoS0 = mtoEntry + 0x54, mtoS1 = mtoEntry + 0x58, mtoS2 = mtoEntry + 0x5c, mtoRet = mtoEntry + 0x5e, mtoPool = mtoEntry + 0x64, mtoEnd = mtoEntry + 0x7c;
         var mtbEntry = mtoEnd, mtbPool = mtbEntry + 0xc, mtbEnd = mtbEntry + 0x10;
+        var mtrEntry = mtbEnd, mtrPool = mtrEntry + 0x18, mtrEnd = mtrEntry + 0x1c;
+        // Thru goes in only with the boot that empties its queue: a volatile
+        // build (persist off) has no persist_boot, so it has no thru either.
+        var thruOn = block("midi_thru_in") && block("midi_thru_put") && block("midi_thru_out")
+            && block("midi_thru_boot") && block("midi_thru_rx_error") && block("persist_boot");
 
         // Ordinary knob 3 trims the pressure floor around the hardcoded
         // default: floor = (knob >> 2) + 452, i.e. 452..707 with exactly 580
@@ -6842,7 +6848,7 @@ function assembleProgram() {
         padTo(0x8001d5f0);
         word(block("seq_restart_init") ? 0x8001df80 : 0x8001ab60);
         word(0x8001cfc0);
-        word(block("midi_thru_boot") ? mtbEntry : block("clock_capture") ? 0x8001c300 : 0x80007340);
+        word(thruOn ? mtbEntry : block("clock_capture") ? 0x8001c300 : 0x80007340);
         word(0x8001d280);
         finish("persist_boot", 0x8001d600);
 
@@ -15640,6 +15646,12 @@ function assembleProgram() {
         emit("CP.W R8,R9");
         emit(StringFormat("BR{ls} 0x%x", mcrGate));    // a clock or Start within the release
         emit(StringFormat("MCALL PC[0x%x]", mcrStop)); // silent past it: the factory's Stop
+        if (thruOn) {
+            // and a Stop out of MIDI out, so gear following the clock through
+            // the thru stops with the keyboard rather than waiting as it did
+            emit("MOV R12,0xfc");
+            emit(StringFormat("MCALL PC[0x%x]", mcrPut));
+        }
         padTo(mcrGate);
         emit("MTSR SR,R0");
         emit(StringFormat("LDDPC R8,0x%x", mcrState));
@@ -15650,6 +15662,7 @@ function assembleProgram() {
         padTo(mcrState);
         word(0x00003560);                  // state
         word(0x80008824);                  // the factory's MIDI Stop
+        word(mtpEntry);                     // midi_thru_put
         finish("midi_clock_release", mcrEnd);
         if (block("midi_clock_stamp") && block("midi_start_stamp") && block("midi_clock_release")) {
             wordPatch("midi_clock_pool", 0x80009218, mcsEntry,
@@ -15683,10 +15696,10 @@ function assembleProgram() {
         // with the byte untouched; midi_thru_out, behind the sender's state
         // dispatch (0x80009b50), sends a waiting byte first and leaves the
         // state as it was, which MIDI allows between any two bytes of a
-        // message, so a clock waits at most one byte behind whatever is being
-        // sent.  A full queue drops the new byte.  Both producers run with the
-        // consumer shut out (the UART's own handler, or the USB task's masked
-        // section), so the queue needs no lock.  SRAM survives a DFU and a
+        // message, so a lone clock waits at most one byte behind whatever is
+        // being sent.  midi_thru_put masks interrupts round each store, since
+        // the USB task's masked section can be opened partway through a
+        // packet by the factory clock's own event post.  SRAM survives a DFU and a
         // restart, so midi_thru_boot, on persist_boot's call into the clock's
         // initialiser, empties the queue before anything can fill it.
         function midiThruCaves() {        begin(mtiEntry);
@@ -15697,31 +15710,57 @@ function assembleProgram() {
         emit("CP.W R12,0xfc");
         emit(StringFormat("BR{gt} 0x%x", mtiDone));     // Clock, Start, Continue and Stop only
         padTo(mtiQueue);
+        emit("STM --SP,R12,LR");
+        emit(StringFormat("MCALL PC[0x%x]", mtiPool + 0x4));
+        emit("LDM SP++,R12,LR");
+        padTo(mtiDone);
+        emit(StringFormat("LDDPC R8,0x%x", mtiPool));
+        emit("MOV PC,R8");                                // the parser, R12 the byte
+        padTo(mtiPool);
+        word(0x80008db4);                                // the factory's MIDI byte parser
+        word(mtpEntry);                                   // midi_thru_put
+        finish("midi_thru_in", mtiEnd);
+        // midi_thru_put: R12 into the queue, with interrupts masked whoever
+        // calls, so neither producer can interleave with the other or with
+        // the sender.  A full queue drops its oldest byte: a Stop or Start
+        // arriving behind a burst of clocks is the one to keep.  Head and
+        // tail are read through 7, so no value can index outside the queue.
+        // Spends R8-R11; R12 and LR are kept.
+        begin(mtpEntry);
+        emit("STM --SP,R0");
+        emit("MFSR R0,SR");
+        emit("SSRF 0x10");
         emit("MOV R9,0x6d48");
-        emit("LD.UB R8,R9[0x0]");                         // head
+        emit("LD.UB R8,R9[0x0]");
+        emit("ANDL R8,0x7");                              // head
         emit("MOV R10,R8");
         emit("SUB R10,-0x1");
         emit("ANDL R10,0x7");
-        emit("LD.UB R11,R9[0x1]");                        // tail
+        emit("LD.UB R11,R9[0x1]");
+        emit("ANDL R11,0x7");                             // tail
         emit("CP.W R10,R11");
-        emit(StringFormat("BR{eq} 0x%x", mtiDone));     // full: this byte is dropped
+        emit(StringFormat("BR{ne} 0x%x", mtpStore));
+        emit("SUB R11,-0x1");
+        emit("ANDL R11,0x7");
+        emit("ST.B R9[0x1],R11");                         // full: the oldest goes
+        padTo(mtpStore);
         emit("ADD R11,R9,R8 << 0x0");
         emit("ST.B R11[0x2],R12");
         emit("ST.B R9[0x0],R10");                         // the byte, then the head
         emit("MOV R8,-0xe400");
         emit("MOV R9,0x200");
         emit("ST.W R8[0x8],R9");                          // USART IER: TX empty
-        padTo(mtiDone);
-        emit(StringFormat("LDDPC R8,0x%x", mtiPool));
-        emit("MOV PC,R8");                                // the parser, R12 the byte
-        padTo(mtiPool);
-        word(0x80008db4);                                // the factory's MIDI byte parser
-        finish("midi_thru_in", mtiEnd);
+        emit("MTSR SR,R0");
+        emit("LDM SP++,R0");
+        emit("MOV PC,LR");
+        finish("midi_thru_put", mtpEnd);
         begin(mtoEntry);
         emit("STM --SP,R0,LR");
         emit("MOV R9,0x6d48");
-        emit("LD.UB R8,R9[0x1]");                         // tail
-        emit("LD.UB R10,R9[0x0]");                        // head
+        emit("LD.UB R8,R9[0x1]");
+        emit("ANDL R8,0x7");                              // tail
+        emit("LD.UB R10,R9[0x0]");
+        emit("ANDL R10,0x7");                             // head
         emit("CP.W R8,R10");
         emit(StringFormat("BR{eq} 0x%x", mtoState));    // nothing waiting
         emit("ADD R10,R9,R8 << 0x0");
@@ -15775,11 +15814,31 @@ function assembleProgram() {
         padTo(mtbPool);
         word(block("clock_capture") ? 0x8001c300 : 0x80007340);
         finish("midi_thru_boot", mtbEnd);
-        if (block("midi_thru_in") && block("midi_thru_out") && block("midi_thru_boot")) {
+        // A receive error (overrun, framing, parity: 0x80012968 answers 6, 7
+        // or 8) makes the handler re-initialise the USART (0x8000b438), which
+        // turns every interrupt off, and then turn the receive one back on
+        // alone (0x80009c6c).  The byte being sent is cut, and the rest of
+        // both queues waited for the next byte in or the keyboard's next
+        // message.  midi_thru_rx_error, on the handler's word for that call,
+        // turns TX empty back on after it, so the queues carry on at once; an
+        // empty one costs one interrupt that turns it off again.
+        begin(mtrEntry);
+        emit("STM --SP,LR");
+        emit(StringFormat("MCALL PC[0x%x]", mtrPool));
+        emit("MOV R8,-0xe400");
+        emit("MOV R9,0x200");
+        emit("ST.W R8[0x8],R9");                          // USART IER: TX empty
+        emit("LDM SP++,PC");
+        padTo(mtrPool);
+        word(0x8000b438);                                // the factory's USART initialiser
+        finish("midi_thru_rx_error", mtrEnd);
+        if (thruOn) {
             wordPatch("midi_thru_uart_pool", 0x80009c9c, mtiEntry,
                 "the UART's received bytes -> midi_thru_in, then the parser");
             wordPatch("midi_thru_usb_pool", 0x800074f4, mtiEntry,
                 "the USB task's received bytes -> midi_thru_in, then the parser");
+            wordPatch("midi_thru_rx_error_pool", 0x80009ca0, mtrEntry,
+                "the USART re-initialised after a receive error -> midi_thru_rx_error");
             // The sender's state dispatch, sixteen bytes: one call that sends
             // a waiting realtime byte or answers where the state goes.
             begin(0x80009b50);
@@ -15789,6 +15848,22 @@ function assembleProgram() {
             word(mtoEntry);
             padTo(0x80009b60);
             finish("midi_thru_out_hook", 0x80009b60);
+        }
+        // The factory's MIDI clock steps the arp (event 9) only while the
+        // arp switch is on (0x800089ee: state+0x340 or +0x341), so a
+        // sequence playing with the switch off stood still under MIDI clock,
+        // its internal tick held off by the MIDI-running byte.  The gate asks
+        // seq_clock_enabled instead, the test event 9 itself makes
+        // (seq_clock_midi_hook), which is the switch or a playing sequence.
+        if (block("seq_clock_enabled")) {
+            begin(0x800089ee);
+            emit("MCALL PC[0x8001d63c]");
+            emit("CP.W R8,0x0");
+            emit("BR{ne} 0x80008a0e");
+            emit("MOV R8,0x0");
+            emit("RJMP 0x80008b48");
+            padTo(0x80008a0e);
+            finish("seq_midi_clock_gate", 0x80008a0e);
         }
         }        midiThruCaves();
 

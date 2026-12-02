@@ -24,19 +24,44 @@ owner chose 2.6 s.
   dead factory code, masked to the status byte's high nibble before the
   compare; the release audit found that a first version had patched them
   too, and they were left alone.
-- Evidence: `SettingsRegression.midiClockRelease`, 260 assertions. It feeds
+- A release also sends a Stop out of MIDI out (the owner's choice, after the
+  second audit noted that gear following through the thru was otherwise
+  left waiting, as the 218e had been).
+  The third audit pointed out its cost: a source that sends Start and Stop
+  without clock (some masters send transport and clock separately) has its
+  Start passed through, then a Stop 2.6 s later stops the gear downstream
+  while the source plays on. The 218e itself has no clock to follow from
+  such a source either way.
+- A sequence playing with the arp switch off stood still under MIDI clock,
+  a defect of 2.0's independent transport found by the second audit: the
+  factory's clock step gate (0x800089ee) asked only the arp switch while the
+  MIDI-running byte held the internal tick off. The gate asks
+  seq_clock_enabled, as event 9 already did. The owner chose to fix it in
+  3.3; it is not in the changelog. A sequence then steps on the MIDI grid
+  from wherever it is; MIDI Start and Stop do not start or stop it, and with
+  the clock jack also running both step it, as they already did the arp.
+  Each step on DIN clock runs the factory's DAC transfer inside the UART
+  interrupt (0x80002440 from 0x80008b40), as the arp's always did; a
+  transfer interleaved with the main loop's would be put right by the next
+  1 kHz flush (inferred, not measured).
+- Evidence: `SettingsRegression.midiClockRelease`, 459 assertions. It feeds
   the byte parser the realtime bytes, runs the factory clock routine and
-  counts the arp steps it posts (some while following, none after a release
-  without a Start), and checks that the 1 ms task advances the count and
-  that event 17 reaches the arm. It fails on the 3.2.0 image and on eight
-  neutered builds: no Stop, interrupts left open, the byte read before
-  masking, a clock that does not stamp, a release at 2600 ms, no 16-bit
-  wrap, RATE's external-only byte ignored, SR not restored.
-- Not reached by any check: the UART interrupt and the USB task delivering
-  real bytes, the sequencer playing on MIDI clock, and the internal tick
-  past its first instruction (swing coming back is covered only by the
-  controls suite's swing check on the internal tempo). Nothing here has run
-  on the instrument.
+  counts the arp steps it posts (some while following, with the arp switch
+  on or a sequence playing; none after a release without a Start, or with
+  neither), checks that the release queues a Stop for MIDI out, that the
+  1 ms task advances the count and that event 17 reaches the arm. It fails
+  on the 3.2.0 image and on ten neutered builds: no Stop, interrupts left
+  open, the byte read before masking, a clock that does not stamp, a release
+  at 2600 ms, no 16-bit wrap, RATE's external-only byte ignored, SR not
+  restored, no Stop out, the factory's step gate.
+- Not reached by any check: the UART interrupt or the USB task delivering
+  real bytes into the real parser, a sequence playing on MIDI clock end to
+  end (the check counts the steps the clock posts; event 9's own handler is
+  checked by SequenceTransportRegression), and the internal tick past its
+  first instruction (swing coming back is covered only by the controls
+  suite's swing check on the internal tempo). The second audit's own probes
+  ran the first three end to end and found the release sound, but the suite
+  cannot repeat them. Nothing here has run on the instrument.
 - The check and the Stop run with interrupts masked: the UART interrupt can
   set the byte and the stamp between them.
 - Open: after a release, clock that comes back is followed only from the
@@ -53,9 +78,18 @@ owner chose 2.6 s.
 factory sends nothing it receives. The owner chose all four transport bytes
 (Clock, Start, Continue, Stop), always, built in rather than an option.
 
-- midi_thru_in sits on the byte parser's two words, so it sees every byte of
-  both inputs, and queues those four (eight places, seven usable, a full
-  queue drops the newest). midi_thru_out, behind the MIDI-out sender's state
+- midi_thru_in sits on the byte parser's two words, so it sees every byte the
+  parser gets from either input (not those the factory drops when its
+  receive ring is nearly full), and queues those four through
+  midi_thru_put: eight places, seven usable; a full queue drops its oldest,
+  so a Stop behind a burst of clocks is kept (the first version dropped the
+  newest). midi_thru_put masks interrupts round the store whoever calls: the
+  USB task's masked section is opened partway through a packet by the
+  factory clock routine, which clears the mask after posting a step
+  (0x80008d12..0x80008d1e), and the second audit showed that lets a
+  non-conforming packet's second realtime byte reach the queue unmasked.
+  Head and tail are read through 7, in the store and in the sender, so no
+  value indexes outside the queue. midi_thru_out, behind the MIDI-out sender's state
   dispatch, sends a waiting byte on the next TX-empty interrupt and leaves
   the sender's state alone, so a realtime byte can go between the bytes of a
   queued message. midi_thru_boot empties the queue at boot: SRAM survives a
@@ -63,19 +97,67 @@ factory sends nothing it receives. The owner chose all four transport bytes
   whatever is downstream. The emulation harness zeroes RAM before every
   check, so only the check that plants a queue and runs the boot clear can
   see that.
+- A receive error on the DIN input (overrun, framing, parity) makes the
+  factory re-initialise the USART, which cuts the byte being sent and turns
+  every interrupt off; the handler then turns receive back on alone, so both
+  queues used to wait for the next Clock, Start, Continue or Stop in, or the
+  keyboard's next message.
+  midi_thru_rx_error turns TX empty back on after the re-initialisation. The
+  reset stops the transmitter mid-character, as it did the factory's own
+  bytes, and a receiver can read the rest of that frame as 1s: a cut clock
+  can arrive as 0xFF, 0xFE or 0xFC.
+- Thru goes in only with persist_boot, whose call empties the queue: a
+  volatile build (unsupported) gets no thru rather than a queue SRAM left
+  full of garbage.
+- Known and accepted: a device on MIDI out that echoes realtime bytes back
+  into a MIDI input makes a loop, each clock going round again; the factory
+  could not loop, since it sent nothing it received. Thru is always on (the
+  owner's choice), so such a loop has to be broken in the wiring. A settings
+  restart arms the watchdog with thru still
+  sending, so a clock arriving in the last 2 ms can be cut mid-byte
+  (about 1.5 % of restarts at 120 BPM) and read downstream as another
+  byte, as above. A stream of thru bytes goes ahead of
+  the keyboard's own messages; at real clock rates (120 bytes a second at
+  300 BPM against 3125 the wire carries) that delays them by a byte at most.
 - Rejected: putting the bytes on the factory's own queue, which holds 2- and
   3-byte messages (a clock would go out with two stray bytes) and makes a
   clock wait behind up to 32 messages, about a millisecond each.
-- Evidence: `SettingsRegression.midiThru`, 72 assertions: the words, the
-  boot clear, both inputs' bytes (the four queued, a note's status and
-  other system bytes not, each still parsed), a full queue, the USART's
-  handler run one interrupt at a time with a clock first and a Stop between
-  a queued note's bytes, and the interrupt turned off when both queues are
-  empty. It fails on the image without thru and on seven neutered builds:
-  nothing queued, too much queued, the interrupt not enabled, the queue not
-  popped, no boot clear, no full check, the queue skipped.
+- Evidence: `SettingsRegression.midiThru`, 89 assertions: the words, the
+  boot clear going on into the clock's initialiser, both inputs' bytes (the
+  four queued, a note's status and other system bytes not, each still
+  parsed), a Stop arriving at a full queue kept, head and tail out of range
+  in the store and in the sender, the store masked for an unmasked caller
+  and a masked caller kept masked, a clock packet through the real USB
+  task, the USART's handler run one
+  interrupt at a time with a clock first and a Stop between a queued note's
+  bytes, the interrupt turned off when both queues are empty, and a framing
+  error followed by TX empty back on (from a log of every write to the
+  interrupt registers). It fails on the image without thru and on fifteen
+  neutered builds: nothing queued, too much queued, the interrupt not
+  enabled, the queue not popped, no boot clear, the queue skipped, the
+  store unmasked, the newest dropped, unbounded indexes, no TX empty after
+  a receive error, and five the third audit built for gaps it found: the
+  boot clear not going on into the clock's initialiser, the sender's
+  indexes unbounded, a full queue dropping the Stop as well, the store's
+  tail unbounded, the store returning a masked caller unmasked.
 - Not reached: the USART itself, a downstream device, and timing on the
   instrument.
+
+**Second audit (2026-12-02).** Three independent read-only reviewers, one per
+MIDI change, each also checking the other two, before 3.3 went to main. The
+fixes above came from it, and a third round of three audited those fixes:
+it found no defect in the firmware, and the gaps in the checks and the
+wording it found are closed above. Also found and left as they are, all factory
+behaviour: while a host leaves a packet untaken, each USB message the
+keyboard sends still costs one or two USB frames, so a host that sends clock
+without reading makes each arp step's gate 2 to 4 ms late (only the
+instrument can measure it); a transfer whose length is not a multiple of 4
+can block the receive for up to 100 ms; and the USB task feeds every
+packet's three bytes to the parser, so a clock's two padding bytes complete
+whatever channel message the host sent last, with zero data: a note-off for
+note 0 after a note, a controller set to 0 after a controller, a pitch bend
+to its bottom after a bend. Read from the code, not run, and left for a
+decision of its own.
 
 **USB MIDI is read on every pass of the main loop** (cdbe64f, 2026-10-29).
 The factory skipped its whole USB task while a packet the host had not
