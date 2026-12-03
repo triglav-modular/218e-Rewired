@@ -137,6 +137,14 @@ drops because its receive ring is nearly full is not passed on either. A
 receive error on the DIN input makes the factory reset the USART, which cuts
 the byte being sent; the queues carry on from the next interrupt.
 
+Over USB each message comes in a four-byte packet whose first byte's code
+index says how many of the other three belong to it; the parser is handed
+only those, so the two padding bytes of a clock, Start or Stop packet are
+not read as the data of the last channel message. On either input a system
+common message (Song Position Pointer, MTC quarter frame, Song Select, Tune
+Request, SysEx) ends running status and drops a channel message it cuts
+short, and is otherwise ignored; realtime bytes leave both alone.
+
 Swing and knob 2's spacing randomness change the length of the internal
 timer's steps, so they shape the internal tempo only. Steps on MIDI clock
 or on the clock jack are not swung.
@@ -296,6 +304,8 @@ pool. It no longer executes the bytes at 0x800021e8 as loads/stores.
 | MIDI thru: send first, behind the MIDI-out sender's dispatch at 0x80009b50 | 0x80024454 |
 | MIDI thru: queue emptied at boot, on persist_boot's word 0x8001d5f8 | 0x800244d0 |
 | MIDI thru: TX empty back on after a receive error, on word 0x80009ca0 | 0x800244e0 |
+| USB packet: second and third bytes by code index, from the USB task's feed at 0x8000749a | 0x800244fc |
+| System common ends running status, on the parser's mark at 0x80008e30 | 0x80024548 |
 
 The page at 0x8001c000–0x8001c1ff, once proposed and left empty, is now spent:
 the remap and the fast trigger sit in it, as the table above records, and the

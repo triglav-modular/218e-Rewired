@@ -220,12 +220,12 @@ updaters       = ["mac/Program218e_v3_Rewired_macOS.command",
 # SHA-256, which is derived and cannot drift; this is the part people can say
 # out loud.  The build reports them together as "Rewired <version> (<sha8>)"
 # and writes that into both flashers.
-version        = "3.3.0"
+version        = "3.3.1"
 
 # The image this configuration is expected to produce.  tools/test.py --golden
 # rebuilds and compares against it, so any unintended change in the assembly,
 # the generated tables or the patch set shows up as a test failure.
-golden_sha256  = "e9f3c024a05f9617be2eaa694f0b5787622192c8179bdf5683a7abeb8bfadfee"
+golden_sha256  = "592ef8e37090115234d78f11ea1963899e435d1596d2da09b96915e19f9ccda5"
 
 
 [tools]

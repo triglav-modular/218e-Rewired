@@ -1623,6 +1623,11 @@ FACTORY_CELLS = [
     # The USART interrupt sends a packet a byte an interrupt; this word is
     # its place in the packet, 0 between packets.
     (0x2F74, 0x2F78, "port one transmit interrupt: byte of the packet in flight"),
+    # The byte parser's (0x80008db4) count of the message in progress, and
+    # its running status: +0x90 of the receive ring at 0x34B0 is set while
+    # the status at +0x92 stands.  midi_system_common clears both.
+    (0x2F2C, 0x2F2D, "the MIDI byte parser's count of the message in progress"),
+    (0x3540, 0x3543, "the MIDI byte parser's running status: valid, taken, status"),
     # The poly-MIDI setting and the arpeggiator mirror beside it.  The
     # contact and lift handlers fork on the pair; key_midi_live reads the
     # setting beside the switch at state+0x340, which PLAY does not set.

@@ -280,9 +280,11 @@ def audit_call_pools(image_path) -> list[str]:
 # And again for 3.3.0: the MIDI clock released after 2.6 s of silence, and
 # the default offset moving to none, which this config keeps at three
 # semitones, the curve its table was measured on.
+# And again for 3.3.1: a USB packet's padding kept from the parser, and a
+# system common message ending running status.
 # Both assemblers must verify this pin.
 EXPECTED = {
-    "historical_config": "fa8193853c25227cb946f435aea500b0c8ef81f89f37e817b9f9f1182ef7ea18",
+    "historical_config": "99021b68cd966f52b782027146ebfe565510b4fdb9bd960fb10f93ae75813c05",
 }
 
 

@@ -4,6 +4,58 @@ What changed and why, newest first. The firmware's behaviour is described in
 the technical docs (CLOCK.md, BUILD.md, SETTINGS.md); the reasoning and the
 evidence behind each change are here and in the commit that made it.
 
+## 2026-12-03: 3.3.1
+
+**A USB packet's padding is kept from the parser.** The third 3.3 audit
+found it and left it for a decision (see 3.3.0's second audit); the owner
+chose to fix it, as 3.3.1. The factory's USB task (0x80007476..0x800074bc)
+hands the byte parser all three bytes of every packet except a channel
+pressure's third, and the parser takes a data byte after a channel message
+as running status, so the two zero padding bytes of a clock, Start, Stop or
+active sensing packet completed the last channel message with zero data.
+On 3.3.0, through the real USB task and parser in emulation: a pitch bend
+then a clock stored a second bend `e0 00 00`, the bend at its bottom; a note
+`90 00 00`, a note-on for note 0 at velocity 0; a controller `b0 00 00`; a
+channel pressure two pressures of 0, which with the pressure fix on pull the
+pressure jack to 0 at every clock; a Start and a Stop, two bends.
+usb_packet_length, from the task's feed of the second byte on, hands the
+parser the second and third bytes only where the packet's code index
+carries them (USB MIDI 1.0, table 4-1). Code indexes 0 and 1 are reserved
+and keep the factory's three bytes.
+
+**A system common message ends running status.** Found while fixing the
+padding; the owner chose to fix it in the same release. The parser dropped
+0xF0..0xF7 as it drops a realtime byte, leaving running status standing,
+so their data bytes completed the last channel message, on DIN and USB
+alike. On 3.3.0: a note then a Song Position Pointer `f2 10 20` stored a
+note-on `90 10 20` (note 16, velocity 32) that nothing turns off, and DAWs
+send Song Position when playback starts from a position; two MTC quarter
+frames after a bend made a bend `e0 23 45`; a Song Select's data a note; a
+SysEx over DIN after a note played `90 7e 7f` and `90 06 01`; a note cut
+short by a Song Position took the position's bytes as its own.
+midi_system_common, on the parser's mark for those bytes (0x80008e30),
+clears running status (0x3540) and the count of the message in progress
+(0x2f2c) for 0xF0..0xF7, as MIDI 1.0 has it, and leaves the realtime bytes
+0xF9..0xFF as they were. The USB SysEx routine (0x8000922c) buffers its own
+bytes and never reaches the parser.
+
+- Evidence: `SettingsRegression.usbPacketBytes`, 53 assertions: seven runs
+  of packets through the real USB task and parser, every code index byte by
+  byte (two with a cable number), a packet's second byte reaching MIDI thru
+  inside the task's masked section and the task ending unmasked, and the
+  hook's words. It fails on 3.3.0 and on eight neutered builds: the second
+  byte always fed, the third always, the third by the second's mask, the
+  masks swapped, the code index read from the cable's nibble, the second
+  byte read from the first's place, the cave returning past the unmask, no
+  hook. `SettingsRegression.systemCommon`, 94: eleven DIN byte runs through
+  the real parser (Song Position, MTC, Song Select, SysEx, Tune Request, a
+  note cut short, a full message after a Song Position, and four realtime
+  runs that keep running status), two USB runs, the hook's word. It fails on
+  3.3.0 and on six neutered builds: no hook, the limit at 0xF0, realtime
+  clearing as well, the count kept, running status kept, the handled mark
+  dropped.
+- Not reached: a host or a DAW on the instrument.
+
 ## 2026-12-02: 3.3.0
 
 **MIDI clock is released after 2.6 s of silence.** Reported by a player:

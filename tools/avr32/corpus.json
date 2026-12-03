@@ -6,7 +6,7 @@
 "build/assemble.log",
 "build/assemble.nomulti.log"
 ],
-"count": 13929,
+"count": 13983,
 "entries": [
 {
 "addr": "80014300",
@@ -17326,8 +17326,8 @@
 },
 {
 "addr": "8001ab6c",
-"text": "MOV R11,0x3736",
-"bytes": "e06b3736",
+"text": "MOV R11,0xe96f",
+"bytes": "e06be96f",
 "width": 4
 },
 {
@@ -18358,8 +18358,8 @@
 },
 {
 "addr": "8001ad1c",
-"text": "MOV R11,0x3736",
-"bytes": "e06b3736",
+"text": "MOV R11,0xe96f",
+"bytes": "e06be96f",
 "width": 4
 },
 {
@@ -55630,8 +55630,8 @@
 },
 {
 "addr": "8001f05c",
-"text": "MOV R9,0x3736",
-"bytes": "e0693736",
+"text": "MOV R9,0xe96f",
+"bytes": "e069e96f",
 "width": 4
 },
 {
@@ -59620,8 +59620,8 @@
 },
 {
 "addr": "8001f6da",
-"text": "MOV R12,0x330",
-"bytes": "e06c0330",
+"text": "MOV R12,0x331",
+"bytes": "e06c0331",
 "width": 4
 },
 {
@@ -59668,8 +59668,8 @@
 },
 {
 "addr": "8001f6ee",
-"text": "MOV R12,0x3736",
-"bytes": "e06c3736",
+"text": "MOV R12,0xe96f",
+"bytes": "e06ce96f",
 "width": 4
 },
 {
@@ -60094,8 +60094,8 @@
 },
 {
 "addr": "8001f78e",
-"text": "MOV R12,0x3736",
-"bytes": "e06c3736",
+"text": "MOV R12,0xe96f",
+"bytes": "e06ce96f",
 "width": 4
 },
 {
@@ -60994,8 +60994,8 @@
 },
 {
 "addr": "8001f902",
-"text": "MOV R8,0x3736",
-"bytes": "e0683736",
+"text": "MOV R8,0xe96f",
+"bytes": "e068e96f",
 "width": 4
 },
 {
@@ -68356,8 +68356,8 @@
 },
 {
 "addr": "8002000a",
-"text": "MOV R9,0x3736",
-"bytes": "e0693736",
+"text": "MOV R9,0xe96f",
+"bytes": "e069e96f",
 "width": 4
 },
 {
@@ -80079,6 +80079,330 @@
 "width": 2
 },
 {
+"addr": "800244fc",
+"text": "LD.W R8,R7[-0x8]",
+"bytes": "eef8fff8",
+"width": 4
+},
+{
+"addr": "80024500",
+"text": "BFEXTU R8,R8,0x18,0x4",
+"bytes": "f1d8c304",
+"width": 4
+},
+{
+"addr": "80024504",
+"text": "MOV R9,0x7fdf",
+"bytes": "e0697fdf",
+"width": 4
+},
+{
+"addr": "80024508",
+"text": "LSR R9,R9,R8",
+"bytes": "f2080a49",
+"width": 4
+},
+{
+"addr": "8002450c",
+"text": "ANDL R9,0x1",
+"bytes": "e0190001",
+"width": 4
+},
+{
+"addr": "80024510",
+"text": "CP.W R9,0x0",
+"bytes": "5809",
+"width": 2
+},
+{
+"addr": "80024512",
+"text": "BR{eq} 0x80024540",
+"bytes": "c170",
+"width": 2
+},
+{
+"addr": "80024514",
+"text": "LD.UB R8,R7[-0x2]",
+"bytes": "ef38fffe",
+"width": 4
+},
+{
+"addr": "80024518",
+"text": "MOV R12,R8",
+"bytes": "109c",
+"width": 2
+},
+{
+"addr": "8002451a",
+"text": "MCALL PC[0x800074f4]",
+"bytes": "f01f8bf7",
+"width": 4
+},
+{
+"addr": "8002451e",
+"text": "LD.W R8,R7[-0x8]",
+"bytes": "eef8fff8",
+"width": 4
+},
+{
+"addr": "80024522",
+"text": "BFEXTU R8,R8,0x18,0x4",
+"bytes": "f1d8c304",
+"width": 4
+},
+{
+"addr": "80024526",
+"text": "MOV R9,0x4f9b",
+"bytes": "e0694f9b",
+"width": 4
+},
+{
+"addr": "8002452a",
+"text": "LSR R9,R9,R8",
+"bytes": "f2080a49",
+"width": 4
+},
+{
+"addr": "8002452e",
+"text": "ANDL R9,0x1",
+"bytes": "e0190001",
+"width": 4
+},
+{
+"addr": "80024532",
+"text": "CP.W R9,0x0",
+"bytes": "5809",
+"width": 2
+},
+{
+"addr": "80024534",
+"text": "BR{eq} 0x80024540",
+"bytes": "c060",
+"width": 2
+},
+{
+"addr": "80024536",
+"text": "LD.UB R8,R7[-0x1]",
+"bytes": "ef38ffff",
+"width": 4
+},
+{
+"addr": "8002453a",
+"text": "MOV R12,R8",
+"bytes": "109c",
+"width": 2
+},
+{
+"addr": "8002453c",
+"text": "MCALL PC[0x800074f4]",
+"bytes": "f01f8bee",
+"width": 4
+},
+{
+"addr": "80024540",
+"text": "LDDPC R8,0x80024544",
+"bytes": "4818",
+"width": 2
+},
+{
+"addr": "80024542",
+"text": "MOV PC,R8",
+"bytes": "109f",
+"width": 2
+},
+{
+"addr": "80024544",
+"text": ".word 0x800074bc",
+"bytes": "800074bc",
+"width": 4
+},
+{
+"addr": "8000749a",
+"text": "LDDPC R8,0x800074a0",
+"bytes": "4828",
+"width": 2
+},
+{
+"addr": "8000749c",
+"text": "MOV PC,R8",
+"bytes": "109f",
+"width": 2
+},
+{
+"addr": "8000749e",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074a0",
+"text": ".word 0x800244fc",
+"bytes": "800244fc",
+"width": 4
+},
+{
+"addr": "800074a4",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074a6",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074a8",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074aa",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074ac",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074ae",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074b0",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074b2",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074b4",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074b6",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074b8",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "800074ba",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "80024548",
+"text": "MOV R8,0x1",
+"bytes": "3018",
+"width": 2
+},
+{
+"addr": "8002454a",
+"text": "ST.B R7[-0x2],R8",
+"bytes": "ef68fffe",
+"width": 4
+},
+{
+"addr": "8002454e",
+"text": "LD.UB R8,R7[-0x8]",
+"bytes": "ef38fff8",
+"width": 4
+},
+{
+"addr": "80024552",
+"text": "CP.W R8,0xf8",
+"bytes": "e04800f8",
+"width": 4
+},
+{
+"addr": "80024556",
+"text": "BR{ge} 0x80024568",
+"bytes": "c094",
+"width": 2
+},
+{
+"addr": "80024558",
+"text": "MOV R8,0x0",
+"bytes": "3008",
+"width": 2
+},
+{
+"addr": "8002455a",
+"text": "MOV R9,0x34b0",
+"bytes": "e06934b0",
+"width": 4
+},
+{
+"addr": "8002455e",
+"text": "ST.B R9[0x90],R8",
+"bytes": "f3680090",
+"width": 4
+},
+{
+"addr": "80024562",
+"text": "MOV R9,0x2f2c",
+"bytes": "e0692f2c",
+"width": 4
+},
+{
+"addr": "80024566",
+"text": "ST.B R9[0x0],R8",
+"bytes": "b288",
+"width": 2
+},
+{
+"addr": "80024568",
+"text": "MOV PC,LR",
+"bytes": "1c9f",
+"width": 2
+},
+{
+"addr": "8002456a",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
+"addr": "8002456c",
+"text": ".word 0x80024548",
+"bytes": "80024548",
+"width": 4
+},
+{
+"addr": "80008e30",
+"text": "MCALL PC[0x8002456c]",
+"bytes": "f01f6dcf",
+"width": 4
+},
+{
+"addr": "80008e34",
+"text": "NOP",
+"bytes": "d703",
+"width": 2
+},
+{
 "addr": "8000491e",
 "text": "MCALL PC[0x8001fde8]",
 "bytes": "f01f6d33",
@@ -83583,5 +83907,5 @@
 "width": 4
 }
 ],
-"program_sha256": "e232a6e978ac28ceed2eea5f2629608239d31cc73cfde4cd727d5914db5d43ed"
+"program_sha256": "058e1ec11c4db6dec1a1a358f725d0a54198c2a511f57a4b71718367097fd13f"
 }
