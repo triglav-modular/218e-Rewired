@@ -591,6 +591,13 @@ public class AssemblePressureFix extends GhidraScript {
         long mtoEntry = mtpEnd, mtoSend = mtoEntry + 0x28, mtoState = mtoEntry + 0x3c, mtoS0 = mtoEntry + 0x54, mtoS1 = mtoEntry + 0x58, mtoS2 = mtoEntry + 0x5c, mtoRet = mtoEntry + 0x5e, mtoPool = mtoEntry + 0x64, mtoEnd = mtoEntry + 0x7c;
         long mtbEntry = mtoEnd, mtbPool = mtbEntry + 0xc, mtbEnd = mtbEntry + 0x10;
         long mtrEntry = mtbEnd, mtrPool = mtrEntry + 0x18, mtrEnd = mtrEntry + 0x1c;
+        // A USB packet's padding kept from the parser: usb_packet_length
+        // hands it a packet's second and third bytes only where the code
+        // index carries them.  See usb_packet_length.
+        long uplEntry = mtrEnd, uplDone = uplEntry + 0x44, uplPool = uplEntry + 0x48, uplEnd = uplEntry + 0x4c;
+        // Running status ended by a system common message: see
+        // midi_system_common.
+        long mscEntry = uplEnd, mscDone = mscEntry + 0x20, mscPool = mscEntry + 0x24, mscEnd = mscEntry + 0x28;
         // Thru goes in only with the boot that empties its queue: a volatile
         // build (persist off) has no persist_boot, so it has no thru either.
         final boolean thruOn = block("midi_thru_in") && block("midi_thru_put") && block("midi_thru_out")
@@ -16168,6 +16175,107 @@ public class AssemblePressureFix extends GhidraScript {
         }
         }; // end midiThruCaves
         midiThruCaves.go();
+
+        // A USB MIDI packet is four bytes: the first names the cable and the
+        // code index, which says how many of the other three are the message
+        // (USB MIDI 1.0, table 4-1); the rest are padding, 0 from every host.
+        // The main loop's USB task stores the three (0x80007476) and, with
+        // interrupts masked, hands the parser the first, the second, and the
+        // third unless the status is a channel pressure (0x8000748e..
+        // 0x800074bc).  The parser takes a data byte that follows a channel
+        // message as running status, so a clock's (or a Start's, a Stop's,
+        // an active sensing's) two padding bytes completed whatever channel
+        // message the host sent last, with zero data: a pitch bend to its
+        // bottom, a note-on for note 0 at velocity 0, a controller to 0, two
+        // channel pressures of 0.  usb_packet_length, from the task's feed of
+        // the second byte on, hands the parser the second and the third only
+        // where the code index carries them: the second for every index but
+        // 5 and 15 (one byte), the third for 0, 1, 3, 4, 7, 8 to 11 and 14.
+        // 0 and 1 are reserved and keep the factory's three; 4, 6, 7 and 5
+        // with 0xF7 never get here (the task hands SysEx its own routine).
+        // Both go through the task's own word for the parser (0x800074f4),
+        // whatever it names, and the cave runs inside the task's masked
+        // section, as the factory's feed did.
+        Emitter usbPacketCaves = () -> {
+        begin(uplEntry);
+        emit("LD.W R8,R7[-0x8]");
+        emit("BFEXTU R8,R8,0x18,0x4");                    // the code index
+        emit("MOV R9,0x7fdf");                            // indexes with a second byte
+        emit("LSR R9,R9,R8");
+        emit("ANDL R9,0x1");
+        emit("CP.W R9,0x0");
+        emit(String.format("BR{eq} 0x%x", uplDone));
+        emit("LD.UB R8,R7[-0x2]");
+        emit("MOV R12,R8");
+        emit("MCALL PC[0x800074f4]");
+        emit("LD.W R8,R7[-0x8]");
+        emit("BFEXTU R8,R8,0x18,0x4");
+        emit("MOV R9,0x4f9b");                            // indexes with a third byte
+        emit("LSR R9,R9,R8");
+        emit("ANDL R9,0x1");
+        emit("CP.W R9,0x0");
+        emit(String.format("BR{eq} 0x%x", uplDone));
+        emit("LD.UB R8,R7[-0x1]");
+        emit("MOV R12,R8");
+        emit("MCALL PC[0x800074f4]");
+        padTo(uplDone);
+        emit(String.format("LDDPC R8,0x%x", uplPool));
+        emit("MOV PC,R8");
+        padTo(uplPool);
+        word(0x800074bcL);                                // the feed's end: interrupts unmasked
+        finish("usb_packet_length", uplEnd);
+        if (block("usb_packet_length")) {
+            begin(0x8000749aL);
+            emit("LDDPC R8,0x800074a0");
+            emit("MOV PC,R8");
+            padTo(0x800074a0L);
+            word(uplEntry);
+            padTo(0x800074bcL);
+            finish("usb_packet_length_hook", 0x800074bcL);
+        }
+        }; // end usbPacketCaves
+        usbPacketCaves.go();
+
+        // The byte parser (0x80008db4) keeps the last channel status as
+        // running status (state 0x34b0: +0x90 set, +0x92 the status) and
+        // counts the bytes of the message in progress (0x2f2c).  A status
+        // byte 0xF0..0xFF other than the four realtime ones it acts on is
+        // marked handled and dropped (0x80008e22..0x80008e36), so a system
+        // common message's data bytes were taken as the last channel
+        // message's: a Song Position Pointer after a note played a second
+        // note-on that nothing turned off (note = position's low seven bits,
+        // velocity = its high seven), an MTC quarter frame after a bend made
+        // half a bend that the next one completed, and a SysEx's data over
+        // DIN played as notes.  MIDI 1.0 has a system common message (0xF0
+        // to 0xF7) end running status and drop a message in progress, and a
+        // realtime one (0xF8 to 0xFF) leave both alone.  midi_system_common,
+        // on the parser's mark, marks the byte handled as the factory did,
+        // and for 0xF0..0xF7 clears running status and the count.
+        Emitter systemCommonCaves = () -> {
+        begin(mscEntry);
+        emit("MOV R8,0x1");
+        emit("ST.B R7[-0x2],R8");                         // the factory's mark: handled
+        emit("LD.UB R8,R7[-0x8]");
+        emit("CP.W R8,0xf8");
+        emit(String.format("BR{ge} 0x%x", mscDone));      // realtime: both stand
+        emit("MOV R8,0x0");
+        emit("MOV R9,0x34b0");
+        emit("ST.B R9[0x90],R8");                         // running status ends
+        emit("MOV R9,0x2f2c");
+        emit("ST.B R9[0x0],R8");                          // a message in progress is dropped
+        padTo(mscDone);
+        emit("MOV PC,LR");
+        padTo(mscPool);
+        word(mscEntry);
+        finish("midi_system_common", mscEnd);
+        if (block("midi_system_common")) {
+            begin(0x80008e30L);
+            emit(String.format("MCALL PC[0x%x]", mscPool));
+            padTo(0x80008e36L);
+            finish("midi_system_common_hook", 0x80008e36L);
+        }
+        }; // end systemCommonCaves
+        systemCommonCaves.go();
 
         // Both cold-start defaults must agree. The persistent-settings loader
         // still runs afterward and restores any value explicitly saved from

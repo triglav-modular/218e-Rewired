@@ -131,6 +131,12 @@ public class SettingsRegression extends PersistenceRegression {
     static final long THRU=0x6d48, UART_ISR=0x80009b34L, UART_ISR_END=0x80009c7aL, SENDER_STATE=0x2f74;
     static final long USART=0xffff1c00L, USART_WRITE=0x80012924L, USART_READ=0x80012968L, USART_INIT=0x8000b438L;
     static final long MTI=0x800243d0L, MTP=0x800243fcL, MTP_STORE=MTP+0x36, MTO=0x80024454L, MTB=0x800244d0L, MTR=0x800244e0L, MTR_IER=MTR+0x10;
+    // A USB packet's bytes: the task's feed of the second and third
+    // (0x8000749a..0x800074bc), the parser's count of the message in
+    // progress (0x2f2c), and usb_packet_length.
+    static final long USB_FEED=0x8000749aL, USB_FEED_END=0x800074bcL, PARSER_COUNT=0x2f2c, UPL=0x800244fcL;
+    // The parser's mark for a system byte it drops, and midi_system_common.
+    static final long PARSER_MARK=0x80008e30L, MSC=0x80024548L;
     // With thruProbe the USART's write is recorded and answers "sent"; with
     // rxError its read answers a receive error (7, an overrun), and the initialiser the
     // handler then calls is recorded; the queue's store records the
@@ -145,8 +151,9 @@ public class SettingsRegression extends PersistenceRegression {
     // packets queued in usbIn, one a call, and then reports none.  A packet
     // it hands over clears the stall byte, as the factory's does: its read
     // (0x8000d394) opens with the endpoint wait, which clears the byte when
-    // it finds the OUT bank full (0x8000da54).
-    boolean usbProbe;
+    // it finds the OUT bank full (0x8000da54).  With usbParse as well, each
+    // byte handed to the parser is recorded and the parser then runs.
+    boolean usbProbe, usbParse;
     final List<String> usbCalls=new ArrayList<>();
     final ArrayDeque<int[]> usbIn=new ArrayDeque<>();
     // What the restart sends and when.  Port one's packets as its queue
@@ -202,7 +209,7 @@ public class SettingsRegression extends PersistenceRegression {
                 ret(); return;
             }
             if(p==USB_DEVICE_TASK) { usbCalls.add("control"); ret(); return; }
-            if(p==USB_BYTE) { usbCalls.add("byte "+Long.toHexString(reg("R12")&255)); ret(); return; }
+            if(p==USB_BYTE) { usbCalls.add("byte "+Long.toHexString(reg("R12")&255)); if(!usbParse) { ret(); return; } }
         }
         if(thruProbe&&p==USART_WRITE) { wire.add((int)(reg("R11")&0xff)); e.writeRegister("R12",0); ret(); return; }
         if(thruProbe&&p==MTP_STORE) maskAtPut.add((reg("SR")&0x10000)!=0?"masked":"open");
@@ -1845,6 +1852,143 @@ public class SettingsRegression extends PersistenceRegression {
         } finally { thruProbe=false; }
         println("PASS MIDI thru: Clock, Start, Continue and Stop from either input go out of MIDI out ahead of queued bytes, other bytes do not; the queue holds seven and empties at boot");
     }
+    // A USB MIDI packet is four bytes, the first naming its cable and its
+    // code index, which says how many of the other three belong to the
+    // message (USB MIDI 1.0, table 4-1); the rest are padding, 0 from every
+    // host.  The factory's USB task handed the parser all three whatever the
+    // code index (only a channel pressure's third was held back), and the
+    // parser takes a data byte after a channel message as running status:
+    // a clock's two padding bytes after a pitch bend made a bend to its
+    // bottom, after a note a note-on for note 0 at velocity 0, after a
+    // controller that controller's 0.  usb_packet_length hands the parser
+    // only the bytes the code index carries.
+    // The packets go through the real USB task; the parser either runs
+    // (usbParse) and what it stores in the receive ring is read back, or is
+    // recorded and returned from, so every code index is seen byte by byte.
+    List<String> usbPacket(boolean parse,int[]... packets) throws Exception {
+        usbProbe=true; usbParse=parse; usbCalls.clear(); usbIn.clear();
+        try { for(int[] p:packets) usbIn.add(p); call(USB_GATE,USB_GATE_END); }
+        finally { usbProbe=false; usbParse=false; }
+        List<String> bytes=new ArrayList<>();
+        for(String c:usbCalls) if(c.startsWith("byte ")) bytes.add(c.substring(5));
+        return bytes;
+    }
+    // The messages the parser stored from index `from` on, as hex.
+    List<String> stored(long from) throws Exception {
+        List<String> out=new ArrayList<>();
+        for(long i=from;i!=r(USB+0x84,4);i=(i+4>0x7f?0:i+4))
+            out.add(String.format("%02x %02x %02x",r(USB+4+i,1),r(USB+5+i,1),r(USB+6+i,1)));
+        return out;
+    }
+    void usbPacketBytes() throws Exception {
+        fresh();
+        w(USB_TASK_ON,1,1); w(USB+0x8c,4,0x80); w(STALLED,1,0); w(THRU,2,0);
+        midiProbe=true;    // a clock is recorded and returned from at the factory's routine
+        try {
+            int[][][] cases={
+                {{0x0e,0xe0,0x7f,0x7f},{0x0f,0xf8,0,0}},
+                {{0x09,0x90,0x3c,0x64},{0x0f,0xf8,0,0}},
+                {{0x0b,0xb0,0x01,0x40},{0x0f,0xf8,0,0}},
+                {{0x0e,0xe0,0x7f,0x7f},{0x0f,0xfa,0,0},{0x0f,0xfc,0,0}},
+                {{0x0d,0xd0,0x30,0},{0x0f,0xf8,0,0}},
+                {{0x09,0x90,0x3c,0x64},{0x0c,0xc0,0x05,0}},
+                {{0x0e,0xe0,0x7f,0x7f},{0x05,0xf6,0,0}},
+            };
+            String[][] want={
+                {"e0 7f 7f"}, {"90 3c 64"}, {"b0 01 40"}, {"e0 7f 7f"}, {"d0 30 00"}, {"90 3c 64"}, {"e0 7f 7f"},
+            };
+            for(int k=0;k<cases.length;k++) {
+                for(int i=0;i<0x80;i++) w(USB+4+i,1,0);
+                w(PARSER_COUNT,1,0); w(USB+0x84,4,0); w(USB+0x8c,4,0x80); w(USB+0x90,2,0); w(USB+0x92,1,0);
+                List<String> fed=usbPacket(true,cases[k]);
+                List<String> got=stored(0);
+                StringBuilder m=new StringBuilder();
+                for(int[] p:cases[k]) m.append(String.format("[%02x %02x %02x %02x]",p[0],p[1],p[2],p[3]));
+                check("USB packets "+m+" store only "+Arrays.asList(want[k])+": parser fed "+fed+", stored "+got,
+                    got.equals(Arrays.asList(want[k])));
+            }
+            // Every code index, byte by byte.  0 and 1 are reserved and keep
+            // the factory's three; 4, 6, 7 and 5 with 0xF7 are SysEx, which
+            // the task hands its own routine.
+            int[][] each={
+                {0x00,0x90,0x3c,0x64},{0x01,0x90,0x3c,0x64},{0x02,0xf3,0x05,0},{0x03,0xf2,0x10,0x20},
+                {0x05,0xf6,0,0},{0x08,0x80,0x3c,0x40},{0x09,0x90,0x3c,0x64},{0x0a,0xa0,0x3c,0x10},
+                {0x0b,0xb0,0x01,0x40},{0x0c,0xc0,0x05,0},{0x0d,0xd0,0x30,0},{0x0e,0xe0,0x00,0x40},
+                {0x0f,0xf8,0,0},{0x1f,0xfe,0,0},{0x9e,0xe0,0x01,0x02},{0x0f,0x40,0,0},
+            };
+            int[] count={3,3,2,3,1,3,3,3,3,2,2,3,1,1,3,1};
+            for(int k=0;k<each.length;k++) {
+                List<String> fed=usbPacket(false,each[k]);
+                List<String> want2=new ArrayList<>();
+                for(int i=1;i<=count[k];i++) want2.add(Integer.toHexString(each[k][i]));
+                check(String.format("code index %x on cable %d hands the parser %d byte%s: %s",
+                    each[k][0]&15,each[k][0]>>4,count[k],count[k]==1?"":"s",fed),fed.equals(want2));
+            }
+            // The second and third bytes go to the parser inside the task's
+            // masked section, as the factory's did: a realtime byte out of
+            // place there reaches MIDI thru masked.
+            usbProbe=true; usbIn.clear(); maskAtPut.clear(); thruProbe=true; w(THRU,2,0); e.writeRegister("SR",0);
+            try { usbIn.add(new int[]{0x09,0x90,0xf8,0x64}); call(USB_GATE,USB_GATE_END); } finally { usbProbe=false; thruProbe=false; }
+            check("a packet's second byte reaches MIDI thru inside the task's masked section, and the task ends with interrupts unmasked: "+maskAtPut,
+                maskAtPut.equals(Arrays.asList("masked"))&&r(THRU+2,1)==0xf8&&(e.readRegister("SR").longValue()&0x10000)==0);
+        } finally { midiProbe=false; }
+        check("the task's feed of a packet's second and third bytes goes to usb_packet_length, which returns to the end of the feed",
+            r(USB_FEED+6,4)==UPL&&r(UPL+0x48,4)==USB_FEED_END);
+        println("PASS USB packets: the parser gets the bytes a packet's code index carries and no padding");
+    }
+    // A system common message (0xF0..0xF7) ends running status and drops a
+    // message in progress; a realtime byte (0xF8..0xFF) leaves both (MIDI
+    // 1.0).  The factory's parser dropped every such byte and nothing more,
+    // so a Song Position Pointer's two data bytes after a note made a second
+    // note-on, an MTC quarter frame's half a bend, and a SysEx's data over
+    // DIN notes.  DIN's bytes go to the parser one by one, as the UART
+    // interrupt hands them; USB's through the real task.
+    void resetParser() throws Exception {
+        for(int i=0;i<0x80;i++) w(USB+4+i,1,0);
+        w(PARSER_COUNT,1,0); w(USB+0x84,4,0); w(USB+0x8c,4,0x80); w(USB+0x90,2,0); w(USB+0x92,1,0);
+    }
+    void systemCommon() throws Exception {
+        fresh();
+        w(USB_TASK_ON,1,1); w(STALLED,1,0); w(THRU,2,0);
+        midiProbe=true;    // a clock is recorded and returned from at the factory's routine
+        try {
+            Object[][] din={
+                {new int[]{0x90,0x3c,0x64,0xf2,0x10,0x20},new String[]{"90 3c 64"},"a Song Position Pointer after a note plays no note"},
+                {new int[]{0xe0,0x00,0x40,0xf1,0x23,0xf1,0x45},new String[]{"e0 00 40"},"MTC quarter frames after a bend make no bend"},
+                {new int[]{0x90,0x3c,0x64,0xf3,0x05,0x40},new String[]{"90 3c 64"},"a Song Select after a note plays no note"},
+                {new int[]{0x90,0x3c,0x64,0xf0,0x7e,0x7f,0x06,0x01,0xf7},new String[]{"90 3c 64"},"a SysEx after a note plays no notes"},
+                {new int[]{0x90,0x3c,0x64,0xf6,0x3e,0x64},new String[]{"90 3c 64"},"a Tune Request ends running status"},
+                {new int[]{0x90,0x3c,0xf2,0x10,0x20,0x40},new String[]{},"a note cut short by a Song Position is dropped"},
+                {new int[]{0x90,0x3c,0x64,0xf2,0x10,0x20,0x80,0x3c,0x00},new String[]{"90 3c 64","80 3c 00"},"a full message after a Song Position is read"},
+                {new int[]{0x90,0x3c,0x64,0xfe,0x3e,0x64},new String[]{"90 3c 64","90 3e 64"},"active sensing leaves running status"},
+                {new int[]{0x90,0x3c,0xfe,0x64},new String[]{"90 3c 64"},"active sensing inside a note leaves the note"},
+                {new int[]{0x90,0x3c,0x64,0xfd,0x3e,0x64,0xf9,0x40,0x64},new String[]{"90 3c 64","90 3e 64","90 40 64"},"the undefined realtime bytes leave running status"},
+                {new int[]{0x90,0x3c,0x64,0xf8,0x3e,0x64},new String[]{"90 3c 64","90 3e 64"},"a clock leaves running status"},
+            };
+            for(Object[] c:din) {
+                resetParser();
+                int[] bytes=(int[])c[0];
+                for(int b:bytes) midiByte(b);
+                List<String> got=stored(0);
+                StringBuilder m=new StringBuilder();
+                for(int b:bytes) m.append(String.format(" %02x",b));
+                check("DIN:"+m+": "+c[2]+": stored "+got,got.equals(Arrays.asList((String[])c[1])));
+            }
+            int[][][] usb={
+                {{0x09,0x90,0x3c,0x64},{0x03,0xf2,0x10,0x20}},
+                {{0x0e,0xe0,0x00,0x40},{0x02,0xf1,0x23,0},{0x02,0xf1,0x45,0}},
+            };
+            for(int[][] c:usb) {
+                resetParser();
+                List<String> fed=usbPacket(true,c);
+                List<String> got=stored(0);
+                check("USB: a system common packet after a channel message stores nothing more: fed "+fed+", stored "+got,got.size()==1);
+            }
+        } finally { midiProbe=false; }
+        check("the parser's mark for a dropped system byte calls midi_system_common",
+            r(PARSER_MARK,4)==(0xf01f0000L|(((MSC+0x24)-PARSER_MARK)/4&0xffff))&&r(MSC+0x24,4)==MSC);
+        println("PASS MIDI system common: Song Position, MTC, Song Select, Tune Request and SysEx end running status, realtime bytes do not");
+    }
     @Override public void run() throws Exception {
         String[] args=getScriptArgs();
         String mode=args[0]; seq=mode.contains("seq"); clock=mode.contains("clock");
@@ -1855,7 +1999,7 @@ public class SettingsRegression extends PersistenceRegression {
         props.load(Files.newBufferedReader(Paths.get(args[1])));
         record=Files.readAllBytes(Paths.get(args[2]));
         try {
-            defaults(); loads(); rejections(); slots(); reloads(); stripHalfway(); strayDataEntry(); receive(); commits(); restartQuiet(); dumps(); knobs(); patterns(); latch(); sequencer(); jack(); pressure(); state(); clock(); tunings(); transposeMode(); bootGuard(); calibration(); usbStall(); midiClockRelease(); midiThru();
+            defaults(); loads(); rejections(); slots(); reloads(); stripHalfway(); strayDataEntry(); receive(); commits(); restartQuiet(); dumps(); knobs(); patterns(); latch(); sequencer(); jack(); pressure(); state(); clock(); tunings(); transposeMode(); bootGuard(); calibration(); usbStall(); midiClockRelease(); midiThru(); usbPacketBytes(); systemCommon();
             println("SETTINGS REGRESSION PASS: "+mode+", "+checks+" assertions; no physical flash testing, no real reset.");
         } finally { if(e!=null)e.dispose(); }
     }
